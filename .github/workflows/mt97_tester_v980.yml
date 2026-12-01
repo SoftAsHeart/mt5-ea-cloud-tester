@@ -1,5 +1,3 @@
-name: MT97 AI Quantum v9.80 7-Pair Tester & Optimizer
-
 on:
   workflow_dispatch:
     inputs:
