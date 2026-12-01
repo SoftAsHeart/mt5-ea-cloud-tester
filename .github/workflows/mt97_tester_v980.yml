@@ -14,7 +14,7 @@ on:
       symbol_suffix:
         description: "Account Suffix: c = Standard Cent (Real50), m = Standard/Pro (Trial15), none = Raw/Zero"
         required: true
-        default: "m"
+        default: "c"
         type: choice
         options:
           - "c"
@@ -63,18 +63,14 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
-      - name: Verify Python Scripts & Environment
+      - name: Validate Python AI & Journal Modules
         shell: powershell
         run: |
-          python --version
-          foreach ($py in @("ai_forex_brain.py", "ai_journal_auditor.py")) {
-            $found = Get-ChildItem -Path "." -Recurse -Filter $py | Select-Object -First 1
-            if ($found) {
-              python -m py_compile $found.FullName
-              Write-Host "Validated syntax: $($found.Name)"
-            }
+          Get-ChildItem -Path "." -Recurse -Include "ai_forex_brain.py","ai_journal_auditor.py","parse_mt97_results.py" | ForEach-Object {
+            Write-Host "Checking Python syntax: $($_.FullName)"
+            python -m py_compile $_.FullName
           }
 
       - name: Download MT5 Binaries & Profile from Release
@@ -94,7 +90,7 @@ jobs:
             Copy-Item $_.FullName -Destination "C:\MT5\" -Recurse -Force
           }
 
-      - name: Stage EX5, Warmup Exness & Build Self-Contained Tester INI
+      - name: Stage EX5 (Fallback Compile), Warmup Exness & Build Tester INI
         env:
           DEMO_LOGIN: ${{ secrets.EXNESS_DEMO_LOGIN }}
           DEMO_PASS: ${{ secrets.EXNESS_DEMO_PASS }}
@@ -110,18 +106,31 @@ jobs:
           "FULL_SYMBOL=$fullSymbol" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "Resolved Broker Symbol: $fullSymbol"
 
-          # Always force recompile from MyTrader97_AITurbo.mq5 to guarantee v9.80 bytecode
-          Get-ChildItem -Path "." -Recurse -Filter "MyTrader97_AITurbo.mq5" | Copy-Item -Destination "C:\MT5\MQL5\Experts\MyTrader97_AITurbo.mq5" -Force
-          if (Test-Path "C:\MT5\MQL5\Experts\MyTrader97_AITurbo.ex5") {
-            Remove-Item "C:\MT5\MQL5\Experts\MyTrader97_AITurbo.ex5" -Force
+          # Copy pre-compiled .ex5 and/or .mq5 source from repository
+          $ex5Src = Get-ChildItem -Path "." -Recurse -Filter "MyTrader97_AITurbo.ex5" | Select-Object -First 1
+          if ($ex5Src) {
+            Copy-Item $ex5Src.FullName -Destination "C:\MT5\MQL5\Experts\MyTrader97_AITurbo.ex5" -Force
+            Write-Host "Using pre-compiled MyTrader97_AITurbo.ex5 from repository: $($ex5Src.FullName)"
           }
-          if ((Test-Path "C:\MT5\metaeditor64.exe") -and (Test-Path "C:\MT5\MQL5\Experts\MyTrader97_AITurbo.mq5")) {
-            & "C:\MT5\metaeditor64.exe" /compile:"C:\MT5\MQL5\Experts\MyTrader97_AITurbo.mq5" /log:"C:\MT5\reports\compile_v980.log"
-            Start-Sleep -Seconds 3
-            Get-Content "C:\MT5\reports\compile_v980.log"
+
+          $mq5Src = Get-ChildItem -Path "." -Recurse -Filter "MyTrader97_AITurbo.mq5" | Select-Object -First 1
+          if ($mq5Src) {
+            Copy-Item $mq5Src.FullName -Destination "C:\MT5\MQL5\Experts\MyTrader97_AITurbo.mq5" -Force
           }
+
+          # Fallback to MetaEditor64 compilation ONLY if pre-compiled .ex5 is missing
           if (-not (Test-Path "C:\MT5\MQL5\Experts\MyTrader97_AITurbo.ex5")) {
-            throw "MyTrader97_AITurbo.ex5 compilation failed!"
+            Write-Host "Pre-compiled .ex5 not found. Compiling MyTrader97_AITurbo.mq5 with MetaEditor64..."
+            if ((Test-Path "C:\MT5\metaeditor64.exe") -and (Test-Path "C:\MT5\MQL5\Experts\MyTrader97_AITurbo.mq5")) {
+              Start-Process -FilePath "C:\MT5\metaeditor64.exe" -ArgumentList "/portable", "/compile:`"C:\MT5\MQL5\Experts\MyTrader97_AITurbo.mq5`"", "/log:`"C:\MT5\reports\compile_v980.log`"" -Wait
+              if (Test-Path "C:\MT5\reports\compile_v980.log") {
+                Get-Content "C:\MT5\reports\compile_v980.log"
+              }
+            }
+          }
+
+          if (-not (Test-Path "C:\MT5\MQL5\Experts\MyTrader97_AITurbo.ex5")) {
+            throw "MyTrader97_AITurbo.ex5 is missing and fallback compilation failed!"
           }
 
           $login  = $env:DEMO_LOGIN.Trim()
@@ -197,6 +206,7 @@ jobs:
           $fullSymbol = $env:FULL_SYMBOL
           $parser = Get-ChildItem -Path "." -Recurse -Filter "parse_mt97_results.py" | Select-Object -First 1
           if ($parser -and (Test-Path "C:\MT5\reports")) {
+            pip install --quiet beautifulsoup4
             python $parser.FullName "$fullSymbol" "C:\MT5\reports" "${{ github.event.inputs.run_mode }}"
           }
 
@@ -205,5 +215,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mt97-v980-report-${{ matrix.base_symbol }}
-          path: C:\MT5\reports\*
+          path: C:\MT5\reports\
           if-no-files-found: warn
