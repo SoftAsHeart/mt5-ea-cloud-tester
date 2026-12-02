@@ -194,8 +194,9 @@ jobs:
           Write-Host "$fullSymbol exited with code: $($proc.ExitCode)"
           Get-Process -Name "metatester64" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 3
-          Get-ChildItem "C:\MT5" -Filter "*.xml" -Recurse -ErrorAction SilentlyContinue | Copy-Item -Destination "C:\MT5\reports\" -Force
+          Get-ChildItem "C:\MT5" -Filter "*.xml" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.DirectoryName -ne "C:\MT5\reports" } | Copy-Item -Destination "C:\MT5\reports\" -Force
           Get-ChildItem "C:\MT5\reports\"
+
 
       - name: Parse Results & Append to GitHub Summary
         if: always()
