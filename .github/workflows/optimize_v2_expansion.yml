@@ -149,7 +149,7 @@ jobs:
             "Model=${{ github.event.inputs.model_mode }}",
             "ExecutionMode=0",
             "Optimization=$optFlag",
-            "OptimizationCriterion=6",
+            "OptimizationCriterion=7",
             "FromDate=${{ github.event.inputs.date_from }}",
             "ToDate=${{ github.event.inputs.date_to }}",
             "ForwardMode=$fwdFlag",
