@@ -1,3 +1,93 @@
+name: MT97 AI Quantum v2 10-Asset Expansion Tester & Optimizer
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_mode:
+        description: "Mode: optimize (genetic + 1/3 forward) or backtest (single-pass)"
+        required: true
+        default: "optimize"
+        type: choice
+        options:
+          - optimize
+          - backtest
+      symbol_suffix:
+        description: "Account Suffix: m = Standard/Pro (Trial15), c = Standard Cent (Real50), none = Raw/Zero"
+        required: true
+        default: "m"
+        type: choice
+        options:
+          - "m"
+          - "c"
+          - "none"
+      date_from:
+        description: "Test Start Date (YYYY.MM.DD)"
+        required: true
+        default: "2026.05.01"
+      date_to:
+        description: "Test End Date (YYYY.MM.DD)"
+        required: true
+        default: "2026.12.02"
+      model_mode:
+        description: "Tick Model: 1 = 1-Min OHLC (Fast), 4 = Real Ticks (Exact)"
+        required: true
+        default: "1"
+        type: choice
+        options:
+          - "1"
+          - "4"
+
+jobs:
+  run-mt5-v2-matrix:
+    name: ${{ matrix.base_symbol }} v2 (${{ github.event.inputs.run_mode }})
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - base_symbol: XAGUSD
+            preset: MT97_XAGUSD_v2_opt.set
+          - base_symbol: USOIL
+            preset: MT97_USOIL_v2_opt.set
+          - base_symbol: GBPJPY
+            preset: MT97_GBPJPY_v2_opt.set
+          - base_symbol: AUDUSD
+            preset: MT97_AUDUSD_v2_opt.set
+          - base_symbol: NZDUSD
+            preset: MT97_NZDUSD_v2_opt.set
+          - base_symbol: USDCHF
+            preset: MT97_USDCHF_v2_opt.set
+          - base_symbol: EURUSD
+            preset: MT97_EURUSD_v2_opt.set
+          - base_symbol: GBPUSD
+            preset: MT97_GBPUSD_v2_opt.set
+          - base_symbol: USDCAD
+            preset: MT97_USDCAD_v2_opt.set
+          - base_symbol: AUDJPY
+            preset: MT97_AUDJPY_v2_opt.set
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+
+      - name: Download MT5 Binaries & Profile from Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path "C:\MT5"
+          gh release download mt5-binaries --dir "C:\MT5"
+          Get-ChildItem "C:\MT5" -Filter "*.zip" | ForEach-Object {
+            Expand-Archive -Path $_.FullName -DestinationPath "C:\MT5" -Force
+          }
+          Get-ChildItem "C:\MT5" -Filter "*.exe" -Recurse | Where-Object { $_.DirectoryName -ne "C:\MT5" } | ForEach-Object {
+            Copy-Item $_.FullName -Destination "C:\MT5\" -Force
+          }
+          Get-ChildItem "C:\MT5" -Directory -Recurse | Where-Object { $_.Name -in @("Config", "Bases") -and $_.Parent.FullName -ne "C:\MT5" } | ForEach-Object {
+            Copy-Item $_.FullName -Destination "C:\MT5\" -Recurse -Force
+          }
+
       - name: Stage v2 EX5, Warmup Exness & Build Self-Contained Tester INI
         env:
           DEMO_LOGIN: ${{ secrets.EXNESS_DEMO_LOGIN }}
@@ -107,3 +197,14 @@
             python -m pip install --quiet beautifulsoup4 lxml
             python $parser.FullName "$fullSymbol" "C:\MT5\reports" "${{ github.event.inputs.run_mode }}"
           }
+
+      - name: Upload Symbol Reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: MT97-v2-${{ matrix.base_symbol }}-Reports
+          path: |
+            C:\MT5\reports\
+            C:\MT5\Tester\logs\
+            C:\MT5\logs\
+          if-no-files-found: warn
