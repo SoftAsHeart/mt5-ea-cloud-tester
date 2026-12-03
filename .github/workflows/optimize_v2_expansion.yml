@@ -87,7 +87,6 @@ jobs:
           Get-ChildItem "C:\MT5" -Directory -Recurse | Where-Object { $_.Name -in @("Config", "Bases") -and $_.Parent.FullName -ne "C:\MT5" } | ForEach-Object {
             Copy-Item $_.FullName -Destination "C:\MT5\" -Recurse -Force
           }
-
       - name: Stage v2 EA, Compile MQ5, Warmup Exness & Build Tester INI
         env:
           DEMO_LOGIN: ${{ secrets.EXNESS_DEMO_LOGIN }}
@@ -121,13 +120,11 @@ jobs:
           $pass   = $env:DEMO_PASS.Trim()
           $server = $env:DEMO_SERVER.Trim()
 
-          # 25-second Exness broker warmup
           @("[Common]", "Login=$login", "Password=$pass", "Server=$server", "KeepPrivate=1", "NewsEnable=0") | Set-Content "C:\MT5\Config\warmup.ini"
           $warm = Start-Process -FilePath "C:\MT5\terminal64.exe" -ArgumentList "/portable", "/skipupdate", "/config:`"C:\MT5\Config\warmup.ini`"" -PassThru
           Start-Sleep -Seconds 25
           if (-not $warm.HasExited) { Stop-Process -Id $warm.Id -Force; Start-Sleep -Seconds 3 }
 
-          # Read .set file directly and embed under [TesterInputs]
           $setFile = Get-ChildItem -Path "." -Recurse -Filter "${{ matrix.preset }}" | Select-Object -First 1
           if (-not $setFile) { throw "Preset file ${{ matrix.preset }} not found in repository!" }
           $setLines = Get-Content $setFile.FullName | Where-Object { $_ -and -not $_.StartsWith(";") -and -not $_.StartsWith("#") }
@@ -188,7 +185,7 @@ jobs:
           Write-Host "=== Generated Files in C:\MT5\reports ==="
           Get-ChildItem "C:\MT5\reports\"
 
-            - name: Dump Full Terminal, Tester & Agent Logs
+      - name: Dump Full Terminal, Tester & Agent Logs
         if: always()
         shell: powershell
         run: |
