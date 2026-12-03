@@ -1,0 +1,89 @@
+name: MT97 v2 Multi-Asset Walk-Forward Optimization
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_date:
+        description: "In-Sample Start Date (YYYY.MM.DD)"
+        required: true
+        default: "2026.01.01"
+      forward_date:
+        description: "Walk-Forward Split Date (YYYY.MM.DD)"
+        required: true
+        default: "2026.09.01"
+      to_date:
+        description: "Out-of-Sample End Date (YYYY.MM.DD)"
+        required: true
+        default: "2026.12.01"
+
+jobs:
+  walkforward_matrix:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        include:
+          - symbol: XAGUSDm
+            preset: MT97_XAGUSD_v2_opt.set
+          - symbol: USOILm
+            preset: MT97_USOIL_v2_opt.set
+          - symbol: GBPJPYm
+            preset: MT97_GBPJPY_v2_opt.set
+          - symbol: AUDUSDm
+            preset: MT97_AUDUSD_v2_opt.set
+          - symbol: NZDUSDm
+            preset: MT97_NZDUSD_v2_opt.set
+          - symbol: USDCHFm
+            preset: MT97_USDCHF_v2_opt.set
+          - symbol: EURUSDm
+            preset: MT97_EURUSD_v2_opt.set
+          - symbol: GBPUSDm
+            preset: MT97_GBPUSD_v2_opt.set
+          - symbol: USDCADm
+            preset: MT97_USDCAD_v2_opt.set
+          - symbol: AUDJPYm
+            preset: MT97_AUDJPY_v2_opt.set
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Run MT5 Genetic Walk-Forward (${{ matrix.symbol }})
+        shell: powershell
+        run: |
+          $iniPath = "$env:RUNNER_TEMP\opt_${{ matrix.symbol }}.ini"
+          @"
+          [Tester]
+          Expert=MyTrader97_AITurbo_v2.ex5
+          ExpertParameters=presets\${{ matrix.preset }}
+          Symbol=${{ matrix.symbol }}
+          Period=M5
+          Login=$env:EXNESS_LOGIN
+          Password=$env:EXNESS_PASSWORD
+          Server=$env:EXNESS_SERVER
+          Model=1
+          ExecutionMode=0
+          Optimization=2
+          OptimizationCriterion=6
+          FromDate=${{ github.event.inputs.from_date }}
+          ForwardMode=4
+          ForwardDate=${{ github.event.inputs.forward_date }}
+          ToDate=${{ github.event.inputs.to_date }}
+          Deposit=5000
+          Currency=USD
+          Leverage=2000
+          Report=reports\Report_${{ matrix.symbol }}_v2.xml
+          ReplaceReport=1
+          ShutdownTerminal=1
+          "@ | Set-Content -Path $iniPath -Encoding ASCII
+
+          Start-Process -FilePath "C:\Program Files\MetaTrader 5\terminal64.exe" -ArgumentList "/config:$iniPath" -Wait
+
+      - name: Upload Walk-Forward XML & Forward Reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: wf-report-${{ matrix.symbol }}
+          path: |
+            reports/Report_${{ matrix.symbol }}_v2*.xml
+            reports/Report_${{ matrix.symbol }}_v2*.htm
