@@ -1,89 +1,204 @@
-name: MT97 v2 Multi-Asset Walk-Forward Optimization
+name: MT97 AI Quantum v2 10-Asset Expansion Tester & Optimizer
 
 on:
   workflow_dispatch:
     inputs:
-      from_date:
-        description: "In-Sample Start Date (YYYY.MM.DD)"
+      run_mode:
+        description: "Mode: optimize (genetic + 1/3 forward) or backtest (single-pass)"
         required: true
-        default: "2026.01.01"
-      forward_date:
-        description: "Walk-Forward Split Date (YYYY.MM.DD)"
+        default: "optimize"
+        type: choice
+        options:
+          - optimize
+          - backtest
+      symbol_suffix:
+        description: "Account Suffix: m = Standard/Pro (Trial15), c = Standard Cent (Real50), none = Raw/Zero"
         required: true
-        default: "2026.09.01"
-      to_date:
-        description: "Out-of-Sample End Date (YYYY.MM.DD)"
+        default: "m"
+        type: choice
+        options:
+          - "m"
+          - "c"
+          - "none"
+      date_from:
+        description: "Test Start Date (YYYY.MM.DD)"
         required: true
-        default: "2026.12.01"
+        default: "2026.05.01"
+      date_to:
+        description: "Test End Date (YYYY.MM.DD)"
+        required: true
+        default: "2026.12.02"
+      model_mode:
+        description: "Tick Model: 1 = 1-Min OHLC (Fast), 4 = Real Ticks (Exact)"
+        required: true
+        default: "1"
+        type: choice
+        options:
+          - "1"
+          - "4"
 
 jobs:
-  walkforward_matrix:
+  run-mt5-v2-matrix:
+    name: ${{ matrix.base_symbol }} v2 (${{ github.event.inputs.run_mode }})
     runs-on: windows-latest
+    timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 5
       matrix:
         include:
-          - symbol: XAGUSDm
+          - base_symbol: XAGUSD
             preset: MT97_XAGUSD_v2_opt.set
-          - symbol: USOILm
+          - base_symbol: USOIL
             preset: MT97_USOIL_v2_opt.set
-          - symbol: GBPJPYm
+          - base_symbol: GBPJPY
             preset: MT97_GBPJPY_v2_opt.set
-          - symbol: AUDUSDm
+          - base_symbol: AUDUSD
             preset: MT97_AUDUSD_v2_opt.set
-          - symbol: NZDUSDm
+          - base_symbol: NZDUSD
             preset: MT97_NZDUSD_v2_opt.set
-          - symbol: USDCHFm
+          - base_symbol: USDCHF
             preset: MT97_USDCHF_v2_opt.set
-          - symbol: EURUSDm
+          - base_symbol: EURUSD
             preset: MT97_EURUSD_v2_opt.set
-          - symbol: GBPUSDm
+          - base_symbol: GBPUSD
             preset: MT97_GBPUSD_v2_opt.set
-          - symbol: USDCADm
+          - base_symbol: USDCAD
             preset: MT97_USDCAD_v2_opt.set
-          - symbol: AUDJPYm
+          - base_symbol: AUDJPY
             preset: MT97_AUDJPY_v2_opt.set
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
-      - name: Run MT5 Genetic Walk-Forward (${{ matrix.symbol }})
+      - name: Download MT5 Binaries & Profile from Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: powershell
         run: |
-          $iniPath = "$env:RUNNER_TEMP\opt_${{ matrix.symbol }}.ini"
-          @"
-          [Tester]
-          Expert=MyTrader97_AITurbo_v2.ex5
-          ExpertParameters=presets\${{ matrix.preset }}
-          Symbol=${{ matrix.symbol }}
-          Period=M5
-          Login=$env:EXNESS_LOGIN
-          Password=$env:EXNESS_PASSWORD
-          Server=$env:EXNESS_SERVER
-          Model=1
-          ExecutionMode=0
-          Optimization=2
-          OptimizationCriterion=6
-          FromDate=${{ github.event.inputs.from_date }}
-          ForwardMode=4
-          ForwardDate=${{ github.event.inputs.forward_date }}
-          ToDate=${{ github.event.inputs.to_date }}
-          Deposit=5000
-          Currency=USD
-          Leverage=2000
-          Report=reports\Report_${{ matrix.symbol }}_v2.xml
-          ReplaceReport=1
-          ShutdownTerminal=1
-          "@ | Set-Content -Path $iniPath -Encoding ASCII
+          New-Item -ItemType Directory -Force -Path "C:\MT5"
+          gh release download mt5-binaries --dir "C:\MT5"
+          Get-ChildItem "C:\MT5" -Filter "*.zip" | ForEach-Object {
+            Expand-Archive -Path $_.FullName -DestinationPath "C:\MT5" -Force
+          }
+          Get-ChildItem "C:\MT5" -Filter "*.exe" -Recurse | Where-Object { $_.DirectoryName -ne "C:\MT5" } | ForEach-Object {
+            Copy-Item $_.FullName -Destination "C:\MT5\" -Force
+          }
+          Get-ChildItem "C:\MT5" -Directory -Recurse | Where-Object { $_.Name -in @("Config", "Bases") -and $_.Parent.FullName -ne "C:\MT5" } | ForEach-Object {
+            Copy-Item $_.FullName -Destination "C:\MT5\" -Recurse -Force
+          }
 
-          Start-Process -FilePath "C:\Program Files\MetaTrader 5\terminal64.exe" -ArgumentList "/config:$iniPath" -Wait
+      - name: Stage v2 EX5, Warmup Exness & Build Self-Contained Tester INI
+        env:
+          DEMO_LOGIN: ${{ secrets.EXNESS_DEMO_LOGIN }}
+          DEMO_PASS: ${{ secrets.EXNESS_DEMO_PASS }}
+          DEMO_SERVER: ${{ secrets.EXNESS_DEMO_SERVER }}
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path "C:\MT5\MQL5\Experts"
+          New-Item -ItemType Directory -Force -Path "C:\MT5\Config"
+          New-Item -ItemType Directory -Force -Path "C:\MT5\reports"
 
-      - name: Upload Walk-Forward XML & Forward Reports
-        uses: actions/upload-artifact@v4
+          $sfx = if ("${{ github.event.inputs.symbol_suffix }}" -eq "none") { "" } else { "${{ github.event.inputs.symbol_suffix }}" }
+          $fullSymbol = "${{ matrix.base_symbol }}$sfx"
+          "FULL_SYMBOL=$fullSymbol" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "Resolved Broker Symbol: $fullSymbol"
+
+          Get-ChildItem -Path "." -Recurse -Filter "MyTrader97_AITurbo_v2.*" | Copy-Item -Destination "C:\MT5\MQL5\Experts\" -Force
+          if (-not (Test-Path "C:\MT5\MQL5\Experts\MyTrader97_AITurbo_v2.ex5") -and (Test-Path "C:\MT5\metaeditor64.exe") -and (Test-Path "C:\MT5\MQL5\Experts\MyTrader97_AITurbo_v2.mq5")) {
+            & "C:\MT5\metaeditor64.exe" /compile:"C:\MT5\MQL5\Experts\MyTrader97_AITurbo_v2.mq5" /log:"C:\MT5\reports\compile_v98.log"
+            Start-Sleep -Seconds 3
+            Get-Content "C:\MT5\reports\compile_v98.log"
+          }
+          if (-not (Test-Path "C:\MT5\MQL5\Experts\MyTrader97_AITurbo_v2.ex5")) {
+            throw "MyTrader97_AITurbo_v2.ex5 missing or compilation failed!"
+          }
+
+          $login  = $env:DEMO_LOGIN.Trim()
+          $pass   = $env:DEMO_PASS.Trim()
+          $server = $env:DEMO_SERVER.Trim()
+
+          # 25-second Exness broker warmup
+          @("[Common]", "Login=$login", "Password=$pass", "Server=$server", "KeepPrivate=1", "NewsEnable=0") | Set-Content "C:\MT5\Config\warmup.ini"
+          $warm = Start-Process -FilePath "C:\MT5\terminal64.exe" -ArgumentList "/portable", "/skipupdate", "/config:`"C:\MT5\Config\warmup.ini`"" -PassThru
+          Start-Sleep -Seconds 25
+          if (-not $warm.HasExited) { Stop-Process -Id $warm.Id -Force; Start-Sleep -Seconds 3 }
+
+          # Read .set file directly and embed under [TesterInputs]
+          $setFile = Get-ChildItem -Path "." -Recurse -Filter "${{ matrix.preset }}" | Select-Object -First 1
+          if (-not $setFile) { throw "Preset file ${{ matrix.preset }} not found in repository!" }
+          $setLines = Get-Content $setFile.FullName | Where-Object { $_ -and -not $_.StartsWith(";") -and -not $_.StartsWith("#") }
+
+          $optFlag = if ("${{ github.event.inputs.run_mode }}" -eq "optimize") { "2" } else { "0" }
+          $fwdFlag = if ("${{ github.event.inputs.run_mode }}" -eq "optimize") { "2" } else { "0" }
+          $repExt  = if ("${{ github.event.inputs.run_mode }}" -eq "optimize") { "xml" } else { "htm" }
+
+          $iniLines = @(
+            "[Common]",
+            "Login=$login",
+            "Password=$pass",
+            "Server=$server",
+            "KeepPrivate=1",
+            "NewsEnable=0",
+            "",
+            "[Tester]",
+            "Expert=MyTrader97_AITurbo_v2.ex5",
+            "Symbol=$fullSymbol",
+            "Period=M5",
+            "Login=$login",
+            "Model=${{ github.event.inputs.model_mode }}",
+            "ExecutionMode=0",
+            "Optimization=$optFlag",
+            "OptimizationCriterion=6",
+            "FromDate=${{ github.event.inputs.date_from }}",
+            "ToDate=${{ github.event.inputs.date_to }}",
+            "ForwardMode=$fwdFlag",
+            "Deposit=5000",
+            "Currency=USD",
+            "Leverage=2000",
+            "UseLocal=1",
+            "UseRemote=0",
+            "UseCloud=0",
+            "Visual=0",
+            "Report=reports\mt97_v2_$fullSymbol.$repExt",
+            "ReplaceReport=1",
+            "ShutdownTerminal=1",
+            "",
+            "[TesterInputs]"
+          ) + $setLines
+
+          $iniLines | Set-Content "C:\MT5\Config\run_$fullSymbol.ini"
+
+      - name: Run MT5 Strategy Tester
+        shell: powershell
+        run: |
+          $fullSymbol = $env:FULL_SYMBOL
+          Write-Host "=== Running MT97 Quantum v2 (${{ github.event.inputs.run_mode }}) for $fullSymbol ==="
+          $proc = Start-Process -FilePath "C:\MT5\terminal64.exe" -ArgumentList "/portable", "/skipupdate", "/config:`"C:\MT5\Config\run_$fullSymbol.ini`"" -PassThru -Wait
+          Write-Host "$fullSymbol exited with code: $($proc.ExitCode)"
+          Get-Process -Name "metatester64" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+
+          Get-ChildItem "C:\MT5" -Filter "*.xml" -Recurse -ErrorAction SilentlyContinue | Copy-Item -Destination "C:\MT5\reports\" -Force
+          Get-ChildItem "C:\MT5\reports\"
+
+      - name: Parse Results & Append to GitHub Summary
+        if: always()
+        shell: powershell
+        run: |
+          $fullSymbol = $env:FULL_SYMBOL
+          $parser = Get-ChildItem -Path "." -Recurse -Filter "parse_mt97_results.py" | Select-Object -First 1
+          if ($parser -and (Test-Path "C:\MT5\reports")) {
+            python $parser.FullName "$fullSymbol" "C:\MT5\reports" "${{ github.event.inputs.run_mode }}"
+          }
+
+      - name: Upload Symbol Reports
+        if: always()
+        uses: actions/upload-artifact@v6
         with:
-          name: wf-report-${{ matrix.symbol }}
+          name: MT97-v2-${{ matrix.base_symbol }}-Reports
           path: |
-            reports/Report_${{ matrix.symbol }}_v2*.xml
-            reports/Report_${{ matrix.symbol }}_v2*.htm
+            C:\MT5\reports\
+            C:\MT5\Tester\logs\
+            C:\MT5\logs\
+          if-no-files-found: warn
