@@ -88,7 +88,7 @@ jobs:
             Copy-Item $_.FullName -Destination "C:\MT5\" -Recurse -Force
           }
 
-      - name: Stage v2 EX5, Warmup Exness & Build Self-Contained Tester INI
+      - name: Stage v2 EA, Compile MQ5, Warmup Exness & Build Tester INI
         env:
           DEMO_LOGIN: ${{ secrets.EXNESS_DEMO_LOGIN }}
           DEMO_PASS: ${{ secrets.EXNESS_DEMO_PASS }}
@@ -106,9 +106,12 @@ jobs:
 
           Get-ChildItem -Path "." -Recurse -Filter "MyTrader97_AITurbo_v2.*" | Copy-Item -Destination "C:\MT5\MQL5\Experts\" -Force
           if ((Test-Path "C:\MT5\metaeditor64.exe") -and (Test-Path "C:\MT5\MQL5\Experts\MyTrader97_AITurbo_v2.mq5")) {
+            Write-Host "Compiling MyTrader97_AITurbo_v2.mq5 with runner MetaEditor..."
             & "C:\MT5\metaeditor64.exe" /compile:"C:\MT5\MQL5\Experts\MyTrader97_AITurbo_v2.mq5" /log:"C:\MT5\reports\compile_v98.log"
             Start-Sleep -Seconds 3
-            Get-Content "C:\MT5\reports\compile_v98.log"
+            if (Test-Path "C:\MT5\reports\compile_v98.log") {
+              Get-Content "C:\MT5\reports\compile_v98.log"
+            }
           }
           if (-not (Test-Path "C:\MT5\MQL5\Experts\MyTrader97_AITurbo_v2.ex5")) {
             throw "MyTrader97_AITurbo_v2.ex5 missing or compilation failed!"
@@ -168,6 +171,7 @@ jobs:
           ) + $setLines
 
           $iniLines | Set-Content "C:\MT5\Config\run_$fullSymbol.ini"
+          Copy-Item "C:\MT5\Config\run_$fullSymbol.ini" -Destination "C:\MT5\reports\run_$fullSymbol.ini" -Force
 
       - name: Run MT5 Strategy Tester
         shell: powershell
@@ -179,13 +183,36 @@ jobs:
           Get-Process -Name "metatester64" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 3
 
-          if ($proc.ExitCode -ne 0) {
-            Write-Host "=== Tester Logs ==="
-            Get-ChildItem "C:\MT5\Tester\logs" -Filter "*.log" -ErrorAction SilentlyContinue | Get-Content -Tail 30
+          Get-ChildItem "C:\MT5" -Filter "*.xml" -Recurse -ErrorAction SilentlyContinue | Copy-Item -Destination "C:\MT5\reports\" -Force
+          Get-ChildItem "C:\MT5" -Filter "*.htm*" -Recurse -ErrorAction SilentlyContinue | Copy-Item -Destination "C:\MT5\reports\" -Force
+          Write-Host "=== Generated Files in C:\MT5\reports ==="
+          Get-ChildItem "C:\MT5\reports\"
+
+      - name: Dump Full Terminal, Tester & Agent Logs
+        if: always()
+        shell: powershell
+        run: |
+          $fullSymbol = $env:FULL_SYMBOL
+          $fullLog = "C:\MT5\reports\FULL_DEBUG_LOG_$fullSymbol.txt"
+          "================ FULL DEBUG LOG FOR $fullSymbol ================" | Out-File $fullLog -Encoding UTF8
+
+          foreach ($folder in @("C:\MT5\logs", "C:\MT5\Tester\logs", "C:\MT5\MQL5\Logs")) {
+            if (Test-Path $folder) {
+              Get-ChildItem $folder -Filter "*.log" -Recurse | ForEach-Object {
+                "`n--- FILE: $($_.FullName) ---" | Out-File $fullLog -Append -Encoding UTF8
+                Get-Content $_.FullName | Out-File $fullLog -Append -Encoding UTF8
+              }
+            }
           }
 
-          Get-ChildItem "C:\MT5" -Filter "*.xml" -Recurse -ErrorAction SilentlyContinue | Copy-Item -Destination "C:\MT5\reports\" -Force
-          Get-ChildItem "C:\MT5\reports\"
+          # Also check Tester Agent logs if present
+          Get-ChildItem "C:\MT5\Tester" -Filter "*.log" -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+            "`n--- TESTER AGENT FILE: $($_.FullName) ---" | Out-File $fullLog -Append -Encoding UTF8
+            Get-Content $_.FullName | Out-File $fullLog -Append -Encoding UTF8
+          }
+
+          Write-Host "=== Tail of Combined Full Log ==="
+          Get-Content $fullLog -Tail 80
 
       - name: Parse Results & Append to GitHub Summary
         if: always()
@@ -198,13 +225,13 @@ jobs:
             python $parser.FullName "$fullSymbol" "C:\MT5\reports" "${{ github.event.inputs.run_mode }}"
           }
 
-      - name: Upload Symbol Reports
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
+          - name: Upload Symbol Reports & Full Logs
+          if: always()
+          uses: actions/upload-artifact@v6
+          with:
           name: MT97-v2-${{ matrix.base_symbol }}-Reports
           path: |
-            C:\MT5\reports\
-            C:\MT5\Tester\logs\
-            C:\MT5\logs\
+          C:\MT5\reports
+          C:\MT5\Tester\logs
+          C:\MT5\logs
           if-no-files-found: warn
