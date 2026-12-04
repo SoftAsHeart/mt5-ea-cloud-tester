@@ -151,7 +151,7 @@ jobs:
           } else {
             Write-Host "No ${{ matrix.preset }} found in repo - using built-in v3 genetic optimization ranges..."
             $spreadCap = "${{ matrix.max_spread }}"
-            $setLines = @(
+                        $setLines = @(
               "InpRiskPerTradePct=0.75||0.75||0.25||1.00||N",
               "InpMaxLotHardCap=1.50||1.50||0.50||2.00||N",
               "InpMaxDailyLossPct=3.00||3.00||1.00||5.00||N",
@@ -165,31 +165,31 @@ jobs:
               "InpM5_SuperSmoothPeriod=14||10||4||22||N",
               "InpKalmanGain=0.50||0.35||0.15||0.65||N",
               "InpKER_Period=10||10||2||16||N",
-              "InpKER_MinChop=0.22||0.18||0.02||0.30||Y",
-              "InpKER_MaxPullback=0.85||0.85||0.05||0.95||N",
-              "InpEnableEngineA=true||true||0||true||N",
-              "InpHilbert_Trigger=0.18||0.12||0.04||0.28||Y",
-              "InpVWAP_EntryZScore=1.05||0.85||0.15||1.45||Y",
-              "InpOFI_MinImpulse=0.10||0.05||0.05||0.20||N",
-              "InpEnableEngineB=true||true||0||true||N",
-              "InpBreakout_MinKER=0.62||0.55||0.05||0.75||N",
+              "InpKER_MinChop=0.32||0.25||0.03||0.46||Y",
+              "InpKER_MaxPullback=0.80||0.70||0.05||0.90||N",
+              "InpEnableEngineA=true||false||0||true||Y",
+              "InpHilbert_Trigger=0.22||0.16||0.04||0.36||Y",
+              "InpVWAP_EntryZScore=1.45||1.15||0.15||2.05||Y",
+              "InpOFI_MinImpulse=0.18||0.10||0.04||0.30||Y",
+              "InpEnableEngineB=true||false||0||true||Y",
+              "InpBreakout_MinKER=0.65||0.55||0.05||0.80||Y",
               "InpBreakout_Lookback=12||12||4||20||N",
               "InpFVG_MinGap_ATR=0.25||0.20||0.05||0.40||N",
-              "InpEnableEngineC=true||true||0||true||N",
+              "InpEnableEngineC=true||false||0||true||Y",
               "InpAsianStartHour=0||0||1||2||N",
               "InpAsianEndHour=6||6||1||8||N",
               "InpSweepEndHour=11||11||1||13||N",
-              "InpSweepMinWick_ATR=0.35||0.35||0.10||0.60||N",
-              "InpInitialSL_ATR=1.65||1.35||0.15||2.10||Y",
-              "InpScalpTP_ATR_Mult=3.00||2.20||0.30||3.70||Y",
+              "InpSweepMinWick_ATR=0.40||0.30||0.05||0.60||Y",
+              "InpInitialSL_ATR=1.80||1.40||0.20||2.40||Y",
+              "InpScalpTP_ATR_Mult=3.20||2.40||0.30||4.20||Y",
               "InpUsePartialClose=true||true||0||true||N",
-              "InpPartialTP_ATR=1.35||1.00||0.20||1.80||Y",
-              "InpBreakEven_ATR=1.05||0.85||0.15||1.30||N",
-              "InpBreakEvenLock_ATR=0.15||0.15||0.05||0.30||N",
-              "InpTrailStep_ATR=0.55||0.45||0.10||0.85||N",
-              "InpCooldownSeconds=120||120||60||300||N",
-              "InpTradeStartHour=6||6||1||8||N",
-              "InpTradeEndHour=19||19||1||20||N",
+              "InpPartialTP_ATR=1.40||1.10||0.20||2.00||Y",
+              "InpBreakEven_ATR=1.10||0.90||0.15||1.40||N",
+              "InpBreakEvenLock_ATR=0.20||0.15||0.05||0.35||N",
+              "InpTrailStep_ATR=0.60||0.45||0.10||0.90||N",
+              "InpCooldownSeconds=180||180||60||300||N",
+              "InpTradeStartHour=7||7||1||9||N",
+              "InpTradeEndHour=18||18||1||20||N",
               "InpHardCloseHour=20||20||1||21||N",
               "InpHardCloseMinute=30||30||15||45||N",
               "InpUseNewsFilter=false||false||0||false||N",
@@ -198,6 +198,7 @@ jobs:
               "InpAIFileName=ai_regime_v3.json",
               "InpAIStaleSeconds=300||300||60||600||N"
             )
+
           }
 
           $optFlag = if ("${{ github.event.inputs.run_mode }}" -eq "optimize") { "2" } else { "0" }
@@ -413,7 +414,7 @@ jobs:
           for md_path in sorted(glob.glob("all_artifacts/**/summary_*.md", recursive=True)):
               with open(md_path, "r", encoding="utf-8", errors="ignore") as f:
                   for line in f:
-                      s = line.strip()
+                      s = line.replace("\x00", "").strip()
                       if s.startswith("|") and not s.startswith("| Symbol") and not s.startswith("| :---"):
                           rows.append(s)
 
