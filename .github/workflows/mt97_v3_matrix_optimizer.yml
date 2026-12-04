@@ -1,4 +1,4 @@
-name: MT97 AI Quantum v2 10-Asset Expansion Tester & Optimizer
+name: MT97 AI Quantum v3 13-Asset Tester & Optimizer
 
 on:
   workflow_dispatch:
@@ -38,34 +38,53 @@ on:
           - "4"
 
 jobs:
-  run-mt5-v2-matrix:
-    name: ${{ matrix.base_symbol }} v2 (${{ github.event.inputs.run_mode }})
+  run-mt5-v3-matrix:
+    name: ${{ matrix.base_symbol }} v3 (${{ github.event.inputs.run_mode }})
     runs-on: windows-latest
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
+          - base_symbol: XAUUSD
+            preset: MT97_XAUUSD_v3_opt.set
+            max_spread: 45
           - base_symbol: XAGUSD
-            preset: MT97_XAGUSD_v2_opt.set
+            preset: MT97_XAGUSD_v3_opt.set
+            max_spread: 35
           - base_symbol: USOIL
-            preset: MT97_USOIL_v2_opt.set
-          - base_symbol: GBPJPY
-            preset: MT97_GBPJPY_v2_opt.set
-          - base_symbol: AUDUSD
-            preset: MT97_AUDUSD_v2_opt.set
-          - base_symbol: NZDUSD
-            preset: MT97_NZDUSD_v2_opt.set
-          - base_symbol: USDCHF
-            preset: MT97_USDCHF_v2_opt.set
+            preset: MT97_USOIL_v3_opt.set
+            max_spread: 40
+          - base_symbol: USDJPY
+            preset: MT97_USDJPY_v3_opt.set
+            max_spread: 22
           - base_symbol: EURUSD
-            preset: MT97_EURUSD_v2_opt.set
+            preset: MT97_EURUSD_v3_opt.set
+            max_spread: 20
           - base_symbol: GBPUSD
-            preset: MT97_GBPUSD_v2_opt.set
+            preset: MT97_GBPUSD_v3_opt.set
+            max_spread: 22
           - base_symbol: USDCAD
-            preset: MT97_USDCAD_v2_opt.set
+            preset: MT97_USDCAD_v3_opt.set
+            max_spread: 24
+          - base_symbol: AUDUSD
+            preset: MT97_AUDUSD_v3_opt.set
+            max_spread: 22
+          - base_symbol: NZDUSD
+            preset: MT97_NZDUSD_v3_opt.set
+            max_spread: 24
+          - base_symbol: USDCHF
+            preset: MT97_USDCHF_v3_opt.set
+            max_spread: 22
+          - base_symbol: EURJPY
+            preset: MT97_EURJPY_v3_opt.set
+            max_spread: 28
           - base_symbol: AUDJPY
-            preset: MT97_AUDJPY_v2_opt.set
+            preset: MT97_AUDJPY_v3_opt.set
+            max_spread: 28
+          - base_symbol: GBPJPY
+            preset: MT97_GBPJPY_v3_opt.set
+            max_spread: 32
 
     steps:
       - name: Checkout Repository
@@ -87,7 +106,7 @@ jobs:
           Get-ChildItem "C:\MT5" -Directory -Recurse | Where-Object { $_.Name -in @("Config", "Bases") -and $_.Parent.FullName -ne "C:\MT5" } | ForEach-Object {
             Copy-Item $_.FullName -Destination "C:\MT5\" -Recurse -Force
           }
-      - name: Stage v2 EA, Compile MQ5, Warmup Exness & Build Tester INI
+      - name: Stage v3 EA, Compile MQ5, Warmup Exness & Build Tester INI
         env:
           DEMO_LOGIN: ${{ secrets.EXNESS_DEMO_LOGIN }}
           DEMO_PASS: ${{ secrets.EXNESS_DEMO_PASS }}
@@ -103,17 +122,17 @@ jobs:
           "FULL_SYMBOL=$fullSymbol" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "Resolved Broker Symbol: $fullSymbol"
 
-          Get-ChildItem -Path "." -Recurse -Filter "MyTrader97_AITurbo_v2.*" | Copy-Item -Destination "C:\MT5\MQL5\Experts\" -Force
-          if ((Test-Path "C:\MT5\metaeditor64.exe") -and (Test-Path "C:\MT5\MQL5\Experts\MyTrader97_AITurbo_v2.mq5")) {
-            Write-Host "Compiling MyTrader97_AITurbo_v2.mq5 with runner MetaEditor..."
-            & "C:\MT5\metaeditor64.exe" /compile:"C:\MT5\MQL5\Experts\MyTrader97_AITurbo_v2.mq5" /log:"C:\MT5\reports\compile_v98.log"
+          Get-ChildItem -Path "." -Recurse -Filter "MyTrader97_AITurbo_v3.*" | Copy-Item -Destination "C:\MT5\MQL5\Experts\" -Force
+          if ((Test-Path "C:\MT5\metaeditor64.exe") -and (Test-Path "C:\MT5\MQL5\Experts\MyTrader97_AITurbo_v3.mq5")) {
+            Write-Host "Compiling MyTrader97_AITurbo_v3.mq5 with runner MetaEditor..."
+            & "C:\MT5\metaeditor64.exe" /compile:"C:\MT5\MQL5\Experts\MyTrader97_AITurbo_v3.mq5" /log:"C:\MT5\reports\compile_v3.log"
             Start-Sleep -Seconds 3
-            if (Test-Path "C:\MT5\reports\compile_v98.log") {
-              Get-Content "C:\MT5\reports\compile_v98.log"
+            if (Test-Path "C:\MT5\reports\compile_v3.log") {
+              Get-Content "C:\MT5\reports\compile_v3.log" -Encoding Unicode -ErrorAction SilentlyContinue
             }
           }
-          if (-not (Test-Path "C:\MT5\MQL5\Experts\MyTrader97_AITurbo_v2.ex5")) {
-            throw "MyTrader97_AITurbo_v2.ex5 missing or compilation failed!"
+          if (-not (Test-Path "C:\MT5\MQL5\Experts\MyTrader97_AITurbo_v3.ex5")) {
+            throw "MyTrader97_AITurbo_v3.ex5 missing or compilation failed!"
           }
 
           $login  = $env:DEMO_LOGIN.Trim()
@@ -126,8 +145,60 @@ jobs:
           if (-not $warm.HasExited) { Stop-Process -Id $warm.Id -Force; Start-Sleep -Seconds 3 }
 
           $setFile = Get-ChildItem -Path "." -Recurse -Filter "${{ matrix.preset }}" | Select-Object -First 1
-          if (-not $setFile) { throw "Preset file ${{ matrix.preset }} not found in repository!" }
-          $setLines = Get-Content $setFile.FullName | Where-Object { $_ -and -not $_.StartsWith(";") -and -not $_.StartsWith("#") }
+          if ($setFile) {
+            Write-Host "Using custom v3 preset: $($setFile.FullName)"
+            $setLines = Get-Content $setFile.FullName | Where-Object { $_ -and -not $_.StartsWith(";") -and -not $_.StartsWith("#") }
+          } else {
+            Write-Host "No ${{ matrix.preset }} found in repo - generating built-in v3 genetic optimization ranges..."
+            $spreadCap = "${{ matrix.max_spread }}"
+            $setLines = @(
+              "InpRiskPerTradePct=0.75||0.75||0.25||1.00||N",
+              "InpMaxLotHardCap=1.50||1.50||0.50||2.00||N",
+              "InpMaxDailyLossPct=3.00||3.00||1.00||5.00||N",
+              "InpMaxConsecLosses=3||3||1||5||N",
+              "InpMaxSpreadPoints=$spreadCap||$spreadCap||5||60||N",
+              "InpMaxSpread_ATR_Ratio=0.14||0.14||0.02||0.25||N",
+              "InpAutoMagicBySymbol=true||true||0||true||N",
+              "InpBaseMagicNumber=20263000||20263000||1||20263999||N",
+              "InpH1_SuperSmoothPeriod=40||30||10||60||N",
+              "InpM15_SuperSmoothPeriod=20||15||5||30||N",
+              "InpM5_SuperSmoothPeriod=14||10||4||22||N",
+              "InpKalmanGain=0.50||0.35||0.15||0.65||N",
+              "InpKER_Period=10||10||2||16||N",
+              "InpKER_MinChop=0.22||0.18||0.02||0.30||Y",
+              "InpKER_MaxPullback=0.85||0.85||0.05||0.95||N",
+              "InpEnableEngineA=true||true||0||true||N",
+              "InpHilbert_Trigger=0.18||0.12||0.04||0.28||Y",
+              "InpVWAP_EntryZScore=1.05||0.85||0.15||1.45||Y",
+              "InpOFI_MinImpulse=0.10||0.05||0.05||0.20||N",
+              "InpEnableEngineB=true||true||0||true||N",
+              "InpBreakout_MinKER=0.62||0.55||0.05||0.75||N",
+              "InpBreakout_Lookback=12||12||4||20||N",
+              "InpFVG_MinGap_ATR=0.25||0.20||0.05||0.40||N",
+              "InpEnableEngineC=true||true||0||true||N",
+              "InpAsianStartHour=0||0||1||2||N",
+              "InpAsianEndHour=6||6||1||8||N",
+              "InpSweepEndHour=11||11||1||13||N",
+              "InpSweepMinWick_ATR=0.35||0.35||0.10||0.60||N",
+              "InpInitialSL_ATR=1.65||1.35||0.15||2.10||Y",
+              "InpScalpTP_ATR_Mult=3.00||2.20||0.30||3.70||Y",
+              "InpUsePartialClose=true||true||0||true||N",
+              "InpPartialTP_ATR=1.35||1.00||0.20||1.80||Y",
+              "InpBreakEven_ATR=1.05||0.85||0.15||1.30||N",
+              "InpBreakEvenLock_ATR=0.15||0.15||0.05||0.30||N",
+              "InpTrailStep_ATR=0.55||0.45||0.10||0.85||Y",
+              "InpCooldownSeconds=120||120||60||300||N",
+              "InpTradeStartHour=6||6||1||8||N",
+              "InpTradeEndHour=19||19||1||20||N",
+              "InpHardCloseHour=20||20||1||21||N",
+              "InpHardCloseMinute=30||30||15||45||N",
+              "InpUseNewsFilter=false||false||0||false||N",
+              "InpNewsBufferMins=30||30||15||60||N",
+              "InpUseAIBrain=false||false||0||false||N",
+              "InpAIFileName=ai_regime_v3.json",
+              "InpAIStaleSeconds=300||300||60||600||N"
+            )
+          }
 
           $optFlag = if ("${{ github.event.inputs.run_mode }}" -eq "optimize") { "2" } else { "0" }
           $fwdFlag = if ("${{ github.event.inputs.run_mode }}" -eq "optimize") { "2" } else { "0" }
@@ -142,7 +213,7 @@ jobs:
             "NewsEnable=0",
             "",
             "[Tester]",
-            "Expert=MyTrader97_AITurbo_v2",
+            "Expert=MyTrader97_AITurbo_v3",
             "Symbol=$fullSymbol",
             "Period=M5",
             "Login=$login",
@@ -160,7 +231,7 @@ jobs:
             "UseRemote=0",
             "UseCloud=0",
             "Visual=0",
-            "Report=reports\mt97_v2_$fullSymbol.$repExt",
+            "Report=reports\mt97_v3_$fullSymbol.$repExt",
             "ReplaceReport=1",
             "ShutdownTerminal=1",
             "",
@@ -174,7 +245,7 @@ jobs:
         shell: powershell
         run: |
           $fullSymbol = $env:FULL_SYMBOL
-          Write-Host "=== Running MT97 Quantum v2 (${{ github.event.inputs.run_mode }}) for $fullSymbol ==="
+          Write-Host "=== Running MT97 Quantum v3 (${{ github.event.inputs.run_mode }}) for $fullSymbol ==="
           $proc = Start-Process -FilePath "C:\MT5\terminal64.exe" -ArgumentList "/portable", "/skipupdate", "/config:`"C:\MT5\Config\run_$fullSymbol.ini`"" -PassThru -Wait
           Write-Host "$fullSymbol exited with code: $($proc.ExitCode)"
           Get-Process -Name "metatester64" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -183,51 +254,12 @@ jobs:
           Get-ChildItem "C:\MT5" -Filter "*.xml" -Recurse -ErrorAction SilentlyContinue | Copy-Item -Destination "C:\MT5\reports\" -Force
           Get-ChildItem "C:\MT5" -Filter "*.htm*" -Recurse -ErrorAction SilentlyContinue | Copy-Item -Destination "C:\MT5\reports\" -Force
           Write-Host "=== Generated Files in C:\MT5\reports ==="
-          Get-ChildItem "C:\MT5\reports\"
+          Get-ChildItem "C:\MT5\reports" | Format-Table Name, Length, LastWriteTime
 
-      - name: Dump Full Terminal, Tester & Agent Logs
+      - name: Upload v3 Optimization & Backtest Reports
+        uses: actions/upload-artifact@v4
         if: always()
-        shell: powershell
-        run: |
-          $fullSymbol = $env:FULL_SYMBOL
-          $fullLog = "C:\MT5\reports\FULL_DEBUG_LOG_$fullSymbol.txt"
-          "================ FULL DEBUG LOG FOR $fullSymbol ================" | Out-File $fullLog -Encoding UTF8
-
-          foreach ($folder in @("C:\MT5\logs", "C:\MT5\Tester\logs", "C:\MT5\MQL5\Logs")) {
-            if (Test-Path $folder) {
-              Get-ChildItem $folder -Filter "*.log" -Recurse | ForEach-Object {
-                "`n--- FILE: $($_.FullName) ---" | Out-File $fullLog -Append -Encoding UTF8
-                Get-Content $_.FullName | Out-File $fullLog -Append -Encoding UTF8
-              }
-            }
-          }
-
-          Get-ChildItem "C:\MT5\Tester" -Filter "*.log" -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
-            "`n--- TESTER AGENT FILE: $($_.FullName) ---" | Out-File $fullLog -Append -Encoding UTF8
-            Get-Content $_.FullName | Out-File $fullLog -Append -Encoding UTF8
-          }
-
-          Write-Host "=== Tail of Combined Full Log ==="
-          Get-Content $fullLog -Tail 80
-
-      - name: Parse Results & Append to GitHub Summary
-        if: always()
-        shell: powershell
-        run: |
-          $fullSymbol = $env:FULL_SYMBOL
-          $parser = Get-ChildItem -Path "." -Recurse -Filter "parse_mt97_results.py" | Select-Object -First 1
-          if ($parser -and (Test-Path "C:\MT5\reports")) {
-            python -m pip install --quiet beautifulsoup4 lxml
-            python $parser.FullName "$fullSymbol" "C:\MT5\reports" "${{ github.event.inputs.run_mode }}"
-          }
-
-      - name: Upload Symbol Reports & Full Logs
-        if: always()
-        uses: actions/upload-artifact@v6
         with:
-          name: MT97-v2-${{ matrix.base_symbol }}-Reports
-          path: |
-            C:\MT5\reports\
-            C:\MT5\Tester\logs\
-            C:\MT5\logs\
-          if-no-files-found: warn
+          name: mt97-v3-${{ matrix.base_symbol }}-${{ github.event.inputs.run_mode }}-reports
+          path: C:\MT5\reports\*
+          retention-days: 30
