@@ -1,4 +1,4 @@
-name: MT97 AI Quantum v3 13-Asset Tester & Optimizer
+name: MT97 AI Quantum v3 13-Asset Tester & Auto-Parser
 
 on:
   workflow_dispatch:
@@ -149,14 +149,14 @@ jobs:
             Write-Host "Using custom v3 preset: $($setFile.FullName)"
             $setLines = Get-Content $setFile.FullName | Where-Object { $_ -and -not $_.StartsWith(";") -and -not $_.StartsWith("#") }
           } else {
-            Write-Host "No ${{ matrix.preset }} found in repo - generating built-in v3 genetic optimization ranges..."
+            Write-Host "No ${{ matrix.preset }} found in repo - using built-in v3 genetic optimization ranges..."
             $spreadCap = "${{ matrix.max_spread }}"
             $setLines = @(
               "InpRiskPerTradePct=0.75||0.75||0.25||1.00||N",
               "InpMaxLotHardCap=1.50||1.50||0.50||2.00||N",
               "InpMaxDailyLossPct=3.00||3.00||1.00||5.00||N",
               "InpMaxConsecLosses=3||3||1||5||N",
-              "InpMaxSpreadPoints=$spreadCap||$spreadCap||5||60||N",
+              "InpMaxSpreadPoints=$spreadCap||$spreadCap||5||80||N",
               "InpMaxSpread_ATR_Ratio=0.14||0.14||0.02||0.25||N",
               "InpAutoMagicBySymbol=true||true||0||true||N",
               "InpBaseMagicNumber=20263000||20263000||1||20263999||N",
@@ -186,7 +186,7 @@ jobs:
               "InpPartialTP_ATR=1.35||1.00||0.20||1.80||Y",
               "InpBreakEven_ATR=1.05||0.85||0.15||1.30||N",
               "InpBreakEvenLock_ATR=0.15||0.15||0.05||0.30||N",
-              "InpTrailStep_ATR=0.55||0.45||0.10||0.85||Y",
+              "InpTrailStep_ATR=0.55||0.45||0.10||0.85||N",
               "InpCooldownSeconds=120||120||60||300||N",
               "InpTradeStartHour=6||6||1||8||N",
               "InpTradeEndHour=19||19||1||20||N",
@@ -253,13 +253,155 @@ jobs:
 
           Get-ChildItem "C:\MT5" -Filter "*.xml" -Recurse -ErrorAction SilentlyContinue | Copy-Item -Destination "C:\MT5\reports\" -Force
           Get-ChildItem "C:\MT5" -Filter "*.htm*" -Recurse -ErrorAction SilentlyContinue | Copy-Item -Destination "C:\MT5\reports\" -Force
-          Write-Host "=== Generated Files in C:\MT5\reports ==="
-          Get-ChildItem "C:\MT5\reports" | Format-Table Name, Length, LastWriteTime
+      - name: Parse Optimization XML & Export Winning LIVE .set
+        if: ${{ github.event.inputs.run_mode == 'optimize' }}
+        shell: powershell
+        run: |
+          $parser = Get-ChildItem -Path "." -Recurse -Filter "parse_mt5_opt_xml.py" | Select-Object -First 1
+          if ($parser) {
+            Write-Host "Running repository parser: $($parser.FullName)"
+            python $parser.FullName --input-dir "C:\MT5\reports" --output-dir "C:\MT5\reports\live_sets" | Tee-Object -FilePath "C:\MT5\reports\summary_${{ matrix.base_symbol }}.md"
+          } else {
+            Write-Host "parse_mt5_opt_xml.py not in repo yet - running embedded parser..."
+            @'
+          import os, glob, xml.etree.ElementTree as ET
 
-      - name: Upload v3 Optimization & Backtest Reports
+          SYM = os.environ.get("BASE_SYM", "UNKNOWN")
+          SPREAD = int(os.environ.get("MAX_SPREAD", "25"))
+          METRICS = {"pass","result","profit","expected payoff","profit factor","recovery factor","sharpe ratio","custom","equity dd %","equity dd","balance dd %","balance dd","trades","forward result","back result","on tester","ontester"}
+
+          def parse_xml(p):
+              if not os.path.exists(p): return []
+              rows = ET.parse(p).getroot().findall(".//{*}Row")
+              if len(rows) < 2: return []
+              def cells(r):
+                  out, idx = [], 1
+                  for c in r:
+                      if not c.tag.endswith("Cell"): continue
+                      for k, v in c.attrib.items():
+                          if k.endswith("Index"):
+                              while idx < int(v): out.append(""); idx += 1
+                      d = next((x for x in c if x.tag.endswith("Data")), None)
+                      out.append((d.text or "").strip() if d is not None else "")
+                      idx += 1
+                  return out
+              hdrs = cells(rows[0])
+              res = []
+              for r in rows[1:]:
+                  cs = cells(r)
+                  if not any(cs): continue
+                  d = {}
+                  for i, h in enumerate(hdrs):
+                      if not h: continue
+                      v = cs[i] if i < len(cs) else ""
+                      try: d[h] = float(v)
+                      except: d[h] = v
+                  if "Pass" in d: res.append(d)
+              return res
+
+          is_files = [f for f in glob.glob(r"C:\MT5\reports\*.xml") if ".forward." not in f.lower()]
+          if not is_files:
+              print(f"| {SYM} | NO_XML_FOUND | - | - | - | - | - | - | - | - |")
+              raise SystemExit(0)
+
+          is_rows = parse_xml(is_files[0])
+          fwd_path = os.path.splitext(is_files[0])[0] + ".forward.xml"
+          fwd_map = {int(r["Pass"]): r for r in parse_xml(fwd_path)}
+
+          cands = []
+          for r in is_rows:
+              pid = int(r.get("Pass", -1))
+              ip, ipf, idd, it = float(r.get("Profit",0)), float(r.get("Profit Factor",0)), float(r.get("Equity DD %",99)), int(r.get("Trades",0))
+              if ip <= 0 or ipf < 1.25 or idd > 15.0 or it < 50: continue
+              if fwd_map:
+                  fr = fwd_map.get(pid)
+                  if not fr: continue
+                  fp, fpf, fdd, ft = float(fr.get("Profit",0)), float(fr.get("Profit Factor",0)), float(fr.get("Equity DD %",99)), int(fr.get("Trades",0))
+                  if fp <= 0 or fpf < 1.20 or fdd > 15.0 or ft < 15: continue
+                  score = (fp * min(fpf, 3.5)) / max(fdd, 1.5) + 0.35 * float(r.get("Result", 0))
+              else:
+                  fp, fpf, fdd, ft = 0.0, 0.0, 0.0, 0
+                  score = float(r.get("Result", 0))
+              cands.append((score, pid, ip, ipf, idd, it, fp, fpf, fdd, ft, r))
+
+          if not cands:
+              print(f"| {SYM} | REJECTED | - | - | - | - | - | - | - | - |")
+              raise SystemExit(0)
+
+          cands.sort(key=lambda x: x[0], reverse=True)
+          _, pid, ip, ipf, idd, it, fp, fpf, fdd, ft, best = cands[0]
+          os.makedirs(r"C:\MT5\reports\live_sets", exist_ok=True)
+          set_name = f"MT97_{SYM}_v3_LIVE.set"
+          lines = [
+              f"; MyTrader97_AITurbo_v3.mq5 - LIVE Preset ({SYM}) | Pass #{pid} | IS PF={ipf:.2f} | FWD PF={fpf:.2f}",
+              f"InpMaxSpreadPoints={SPREAD}",
+              "InpUseNewsFilter=true",
+              "InpUseAIBrain=true",
+          ]
+          for k, v in best.items():
+              if k.startswith("Inp") and k.lower() not in METRICS and k not in ("InpMaxSpreadPoints","InpUseNewsFilter","InpUseAIBrain"):
+                  val = int(v) if isinstance(v, float) and v.is_integer() else v
+                  lines.append(f"{k}={val}")
+          with open(os.path.join(r"C:\MT5\reports\live_sets", set_name), "w", encoding="utf-8", newline="\r\n") as f:
+              f.write("\n".join(lines) + "\n")
+          print(f"| **{SYM}** | APPROVED | #{pid} | ${ip:+.2f} | {ipf:.2f} | {idd:.1f}% | ${fp:+.2f} | {fpf:.2f} | {fdd:.1f}% | `{set_name}` |")
+          '@ | Set-Content "C:\MT5\inline_parse.py"
+            $env:BASE_SYM = "${{ matrix.base_symbol }}"
+            $env:MAX_SPREAD = "${{ matrix.max_spread }}"
+            python "C:\MT5\inline_parse.py" | Tee-Object -FilePath "C:\MT5\reports\summary_${{ matrix.base_symbol }}.md"
+          }
+          if (Test-Path "C:\MT5\reports\summary_${{ matrix.base_symbol }}.md") {
+            Get-Content "C:\MT5\reports\summary_${{ matrix.base_symbol }}.md" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          }
+          Get-ChildItem "C:\MT5\reports" -Recurse | Format-Table FullName, Length
+
+      - name: Upload v3 Optimization, LIVE .set & Backtest Reports
         uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mt97-v3-${{ matrix.base_symbol }}-${{ github.event.inputs.run_mode }}-reports
-          path: C:\MT5\reports\*
+          path: C:\MT5\reports\**\*
+          retention-days: 30
+  summarize-v3-portfolio:
+    name: Consolidate Walk-Forward Table & LIVE .set Bundle
+    needs: run-mt5-v3-matrix
+    if: always() && github.event.inputs.run_mode == 'optimize'
+    runs-on: windows-latest
+    steps:
+      - name: Download All Matrix Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: ./all_artifacts
+
+      - name: Build Unified Walk-Forward Ranking & Collect Approved .set Files
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path "./approved_live_sets"
+          Get-ChildItem -Path "./all_artifacts" -Recurse -Filter "*_v3_LIVE.set" | Copy-Item -Destination "./approved_live_sets/" -Force
+
+          $header = @(
+            "# MyTrader97 v3 — 13-Asset Walk-Forward Optimization Summary",
+            "",
+            "| Symbol | Status | Pass | IS Profit | IS PF | IS DD% | FWD Profit | FWD PF | FWD DD% | Exported LIVE Preset |",
+            "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |"
+          )
+          $rows = @()
+          Get-ChildItem -Path "./all_artifacts" -Recurse -Filter "summary_*.md" | ForEach-Object {
+            Get-Content $_.FullName | Where-Object { $_ -match "^\|" -and $_ -notmatch "^\| Symbol" -and $_ -notmatch "^\| :---" } | ForEach-Object {
+              $rows += $_
+            }
+          }
+
+          $fullMd = $header + ($rows | Sort-Object)
+          $fullMd | Set-Content "./approved_live_sets/WALK_FORWARD_SUMMARY.md"
+          $fullMd | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          Write-Host "Approved LIVE .set files collected:"
+          Get-ChildItem "./approved_live_sets"
+
+      - name: Upload Consolidated APPROVED LIVE .set Bundle
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mt97-v3-ALL-APPROVED-LIVE-SETS
+          path: ./approved_live_sets/*
           retention-days: 30
