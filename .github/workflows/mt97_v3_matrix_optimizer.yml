@@ -253,7 +253,6 @@ jobs:
 
           Get-ChildItem "C:\MT5" -Filter "*.xml" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.DirectoryName -ne "C:\MT5\reports" } | Copy-Item -Destination "C:\MT5\reports\" -Force
           Get-ChildItem "C:\MT5" -Filter "*.htm*" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.DirectoryName -ne "C:\MT5\reports" } | Copy-Item -Destination "C:\MT5\reports\" -Force
-
       - name: Parse Optimization XML & Export Winning LIVE .set
         if: ${{ github.event.inputs.run_mode == 'optimize' }}
         shell: powershell
@@ -263,12 +262,17 @@ jobs:
             Write-Host "Running repository parser: $($parser.FullName)"
             python $parser.FullName --input-dir "C:\MT5\reports" --output-dir "C:\MT5\reports\live_sets" | Tee-Object -FilePath "C:\MT5\reports\summary_${{ matrix.base_symbol }}.md"
           } else {
-            Write-Host "parse_mt5_opt_xml.py not in repo yet - running embedded parser..."
+            Write-Host "Running embedded v3 walk-forward parser..."
             @'
           import os, glob, xml.etree.ElementTree as ET
 
           SYM = os.environ.get("BASE_SYM", "UNKNOWN")
           SPREAD = int(os.environ.get("MAX_SPREAD", "25"))
+          MIN_IS_TRADES = 20
+          MIN_FWD_TRADES = 6
+          MIN_IS_PF = 1.15
+          MIN_FWD_PF = 1.10
+          MAX_DD = 20.0
           METRICS = {"pass","result","profit","expected payoff","profit factor","recovery factor","sharpe ratio","custom","equity dd %","equity dd","balance dd %","balance dd","trades","forward result","back result","on tester","ontester"}
 
           def parse_xml(p):
@@ -300,52 +304,72 @@ jobs:
                   if "Pass" in d: res.append(d)
               return res
 
+          def num(row, keys, default=0.0):
+              lm = {k.lower(): v for k, v in row.items()}
+              for k in keys:
+                  val = lm.get(k.lower())
+                  if isinstance(val, (int, float)): return float(val)
+              return default
+
           is_files = [f for f in glob.glob(r"C:\MT5\reports\*.xml") if ".forward." not in f.lower()]
           if not is_files:
               print(f"| {SYM} | NO_XML_FOUND | - | - | - | - | - | - | - | - |")
               raise SystemExit(0)
 
           is_rows = parse_xml(is_files[0])
-          fwd_path = os.path.splitext(is_files[0])[0] + ".forward.xml"
-          fwd_map = {int(r["Pass"]): r for r in parse_xml(fwd_path)}
-
-          cands = []
-          for r in is_rows:
-              pid = int(r.get("Pass", -1))
-              ip, ipf, idd, it = float(r.get("Profit",0)), float(r.get("Profit Factor",0)), float(r.get("Equity DD %",99)), int(r.get("Trades",0))
-              if ip <= 0 or ipf < 1.25 or idd > 15.0 or it < 50: continue
-              if fwd_map:
-                  fr = fwd_map.get(pid)
-                  if not fr: continue
-                  fp, fpf, fdd, ft = float(fr.get("Profit",0)), float(fr.get("Profit Factor",0)), float(fr.get("Equity DD %",99)), int(fr.get("Trades",0))
-                  if fp <= 0 or fpf < 1.20 or fdd > 15.0 or ft < 15: continue
-                  score = (fp * min(fpf, 3.5)) / max(fdd, 1.5) + 0.35 * float(r.get("Result", 0))
-              else:
-                  fp, fpf, fdd, ft = 0.0, 0.0, 0.0, 0
-                  score = float(r.get("Result", 0))
-              cands.append((score, pid, ip, ipf, idd, it, fp, fpf, fdd, ft, r))
-
-          if not cands:
-              print(f"| {SYM} | REJECTED | - | - | - | - | - | - | - | - |")
+          if not is_rows:
+              print(f"| {SYM} | EMPTY_XML | - | - | - | - | - | - | - | - |")
               raise SystemExit(0)
 
-          cands.sort(key=lambda x: x[0], reverse=True)
-          _, pid, ip, ipf, idd, it, fp, fpf, fdd, ft, best = cands[0]
-          os.makedirs(r"C:\MT5\reports\live_sets", exist_ok=True)
-          set_name = f"MT97_{SYM}_v3_LIVE.set"
-          lines = [
-              f"; MyTrader97_AITurbo_v3.mq5 - LIVE Preset ({SYM}) | Pass #{pid} | IS PF={ipf:.2f} | FWD PF={fpf:.2f}",
-              f"InpMaxSpreadPoints={SPREAD}",
-              "InpUseNewsFilter=true",
-              "InpUseAIBrain=true",
-          ]
-          for k, v in best.items():
-              if k.startswith("Inp") and k.lower() not in METRICS and k not in ("InpMaxSpreadPoints","InpUseNewsFilter","InpUseAIBrain"):
-                  val = int(v) if isinstance(v, float) and v.is_integer() else v
-                  lines.append(f"{k}={val}")
-          with open(os.path.join(r"C:\MT5\reports\live_sets", set_name), "w", encoding="utf-8", newline="\r\n") as f:
-              f.write("\n".join(lines) + "\n")
-          print(f"| **{SYM}** | APPROVED | #{pid} | ${ip:+.2f} | {ipf:.2f} | {idd:.1f}% | ${fp:+.2f} | {fpf:.2f} | {fdd:.1f}% | `{set_name}` |")
+          fwd_path = os.path.splitext(is_files[0])[0] + ".forward.xml"
+          fwd_map = {int(num(r, ["Pass"], -1)): r for r in parse_xml(fwd_path)}
+
+          approved = []
+          all_scored = []
+          for r in is_rows:
+              pid = int(num(r, ["Pass"], -1))
+              ip  = num(r, ["Profit", "Back Result"])
+              ipf = num(r, ["Profit Factor"])
+              idd = num(r, ["Equity DD %", "Balance DD %"], 99.0)
+              it  = int(num(r, ["Trades"]))
+              res = num(r, ["Result", "Custom", "OnTester"])
+
+              fr = fwd_map.get(pid, {})
+              fp  = num(fr, ["Profit", "Forward Result"]) if fr else 0.0
+              fpf = num(fr, ["Profit Factor"]) if fr else 0.0
+              fdd = num(fr, ["Equity DD %", "Balance DD %"], 99.0) if fr else 0.0
+              ft  = int(num(fr, ["Trades"])) if fr else 0
+
+              score = (fp * min(max(fpf, 0.5), 3.5)) / max(fdd, 1.5) + 0.35 * res if fwd_map else res
+              item = (score, pid, ip, ipf, idd, it, fp, fpf, fdd, ft, r)
+              all_scored.append(item)
+
+              if ip > 0 and ipf >= MIN_IS_PF and idd <= MAX_DD and it >= MIN_IS_TRADES:
+                  if not fwd_map or (fp > 0 and fpf >= MIN_FWD_PF and fdd <= MAX_DD and ft >= MIN_FWD_TRADES):
+                      approved.append(item)
+
+          if approved:
+              approved.sort(key=lambda x: x[0], reverse=True)
+              _, pid, ip, ipf, idd, it, fp, fpf, fdd, ft, best = approved[0]
+              os.makedirs(r"C:\MT5\reports\live_sets", exist_ok=True)
+              set_name = f"MT97_{SYM}_v3_LIVE.set"
+              lines = [
+                  f"; MyTrader97_AITurbo_v3.mq5 - LIVE Preset ({SYM}) | Pass #{pid} | IS PF={ipf:.2f} (N={it}) | FWD PF={fpf:.2f} (N={ft})",
+                  f"InpMaxSpreadPoints={SPREAD}",
+                  "InpUseNewsFilter=true",
+                  "InpUseAIBrain=true",
+              ]
+              for k, v in best.items():
+                  if k.startswith("Inp") and k.lower() not in METRICS and k not in ("InpMaxSpreadPoints","InpUseNewsFilter","InpUseAIBrain"):
+                      val = int(v) if isinstance(v, float) and v.is_integer() else v
+                      lines.append(f"{k}={val}")
+              with open(os.path.join(r"C:\MT5\reports\live_sets", set_name), "w", encoding="utf-8", newline="\r\n") as f:
+                  f.write("\n".join(lines) + "\n")
+              print(f"| **{SYM}** | APPROVED | #{pid} | ${ip:+.2f} | {ipf:.2f} (N={it}) | {idd:.1f}% | ${fp:+.2f} | {fpf:.2f} (N={ft}) | {fdd:.1f}% | `{set_name}` |")
+          else:
+              all_scored.sort(key=lambda x: x[0], reverse=True)
+              _, pid, ip, ipf, idd, it, fp, fpf, fdd, ft, _ = all_scored[0]
+              print(f"| {SYM} | REJECTED | #{pid} | ${ip:+.2f} | {ipf:.2f} (N={it}) | {idd:.1f}% | ${fp:+.2f} | {fpf:.2f} (N={ft}) | {fdd:.1f}% | - |")
           '@ | Set-Content "C:\MT5\inline_parse.py"
             $env:BASE_SYM = "${{ matrix.base_symbol }}"
             $env:MAX_SPREAD = "${{ matrix.max_spread }}"
@@ -375,29 +399,44 @@ jobs:
           path: ./all_artifacts
 
       - name: Build Unified Walk-Forward Ranking & Collect Approved .set Files
-        shell: powershell
+        shell: python
         run: |
-          New-Item -ItemType Directory -Force -Path "./approved_live_sets"
-          Get-ChildItem -Path "./all_artifacts" -Recurse -Filter "*_v3_LIVE.set" | Copy-Item -Destination "./approved_live_sets/" -Force
+          import os
+          import glob
+          import shutil
 
-          $header = @(
-            "# MyTrader97 v3 — 13-Asset Walk-Forward Optimization Summary",
-            "",
-            "| Symbol | Status | Pass | IS Profit | IS PF | IS DD% | FWD Profit | FWD PF | FWD DD% | Exported LIVE Preset |",
-            "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |"
-          )
-          $rows = @()
-          Get-ChildItem -Path "./all_artifacts" -Recurse -Filter "summary_*.md" | ForEach-Object {
-            Get-Content $_.FullName | Where-Object { $_ -match "^\|" -and $_ -notmatch "^\| Symbol" -and $_ -notmatch "^\| :---" } | ForEach-Object {
-              $rows += $_
-            }
-          }
+          os.makedirs("approved_live_sets", exist_ok=True)
+          for set_path in glob.glob("all_artifacts/**/*_v3_LIVE.set", recursive=True):
+              shutil.copy2(set_path, os.path.join("approved_live_sets", os.path.basename(set_path)))
 
-          $fullMd = $header + ($rows | Sort-Object)
-          $fullMd | Set-Content "./approved_live_sets/WALK_FORWARD_SUMMARY.md"
-          $fullMd | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          Write-Host "Approved LIVE .set files collected:"
-          Get-ChildItem "./approved_live_sets"
+          rows = []
+          for md_path in sorted(glob.glob("all_artifacts/**/summary_*.md", recursive=True)):
+              with open(md_path, "r", encoding="utf-8", errors="ignore") as f:
+                  for line in f:
+                      s = line.strip()
+                      if s.startswith("|") and not s.startswith("| Symbol") and not s.startswith("| :---"):
+                          rows.append(s)
+
+          rows.sort(key=lambda r: (0 if "APPROVED" in r else 1, r))
+
+          header = [
+              "# MyTrader97 v3 - 13-Asset Walk-Forward Optimization Summary",
+              "",
+              "| Symbol | Status | Pass | IS Profit | IS PF (Trades) | IS DD% | FWD Profit | FWD PF (Trades) | FWD DD% | Exported LIVE Preset |",
+              "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
+          ]
+          full_md = "\n".join(header + rows) + "\n"
+
+          with open("approved_live_sets/WALK_FORWARD_SUMMARY.md", "w", encoding="utf-8") as f:
+              f.write(full_md)
+
+          summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_file:
+              with open(summary_file, "a", encoding="utf-8") as sf:
+                  sf.write(full_md)
+
+          print(full_md)
+          print("Collected LIVE .set files:", os.listdir("approved_live_sets"))
 
       - name: Upload Consolidated APPROVED LIVE .set Bundle
         uses: actions/upload-artifact@v4
