@@ -6,10 +6,10 @@
 //|   Engine B: Impulse Breakout + 3-Bar Fair Value Gap (FVG)        |
 //|   Engine C: Asian Range Liquidity Sweep (London Stop-Hunt)       |
 //|   Live JSON Bridge (ai_regime_v3.json) + Partial Runner Trail    |
-//|   Version 3.03 - Institutional Capital-Preservation Edition      |
+//|   Version 3.04 - Swap-Free Friday Close & Anti-Hedging Guard     |
 //+------------------------------------------------------------------+
-#property copyright "MyTrader97 Quantum AI v3.03"
-#property version   "3.03"
+#property copyright "MyTrader97 Quantum AI v3.04"
+#property version   "3.04"
 #property strict
 
 #include <Trade\Trade.mqh>
@@ -25,7 +25,8 @@ input int      InpMaxConsecLosses      = 3;         // Pause Symbol for Day Afte
 input int      InpMaxSpreadPoints      = 25;        // Max Spread Points (Forex Standard)
 input double   InpMaxSpread_ATR_Ratio  = 0.14;      // Max Spread as Fraction of M5 ATR (Gold/Crosses)
 input bool     InpAutoMagicBySymbol    = true;      // Auto-Assign Unique Magic Number per Symbol
-input ulong    InpBaseMagicNumber      = 20263000;  // Base Magic Number (20263001..20263007)
+input ulong    InpBaseMagicNumber      = 20263000;  // Base Magic Number (20263001..20263013)
+input bool     InpAntiHedgingLock      = true;      // Toggleable Anti-Hedging Lock (Block Opposite/Dup Symbol Pos)
 
 //--- 2. Multi-Timeframe Quantum DSP & Regime Filters (H1 + M15 + M5)
 input group "=== 2. MTF Quantum DSP & Market Efficiency ==="
@@ -70,12 +71,15 @@ input double   InpBreakEvenLock_ATR    = 0.15;      // Profit Buffer Locked Abov
 input double   InpTrailStep_ATR        = 0.55;      // Dynamic Trailing Stop Distance (x M5 ATR)
 input int      InpCooldownSeconds      = 120;       // Cooldown After Trade Close (Seconds)
 
-//--- 7. Session Window, Native News Shield & Live Python AI Bridge
-input group "=== 7. Session, News Filter & Python AI Bridge ==="
+//--- 7. Session Window, Friday Weekend Close, News Shield & AI Bridge
+input group "=== 7. Session, Friday Close, News & Python AI Bridge ==="
 input int      InpTradeStartHour       = 6;         // Active Session Start Hour (Server Time)
-input int      InpTradeEndHour         = 19;        // Stop New Entries After Hour (Server Time)
-input int      InpHardCloseHour        = 20;        // Pre-Rollover Flatten Hour (Server Time)
-input int      InpHardCloseMinute      = 30;        // Pre-Rollover Flatten Minute (Server Time)
+input int      InpTradeEndHour         = 19;        // Stop New Entries After Hour (Mon-Thu Server Time)
+input bool     InpUseDailyHardClose    = false;     // Daily Night Close (False = Let Swap-Free Trades Run)
+input bool     InpUseFridayClose       = true;      // Toggleable Friday-Only Weekend Close
+input int      InpFridayCutoffHour     = 17;        // Friday New Entries Cutoff Hour (Server Time)
+input int      InpHardCloseHour        = 20;        // Friday (or Daily if enabled) Close Hour
+input int      InpHardCloseMinute      = 30;        // Friday (or Daily if enabled) Close Minute
 input bool     InpUseNewsFilter        = true;      // Pause Entries Around High-Impact Calendar News
 input int      InpNewsBufferMins       = 30;        // Minutes Before/After High-Impact News
 input bool     InpUseAIBrain           = true;      // Read Live Python AI Regime JSON
@@ -113,12 +117,12 @@ struct AIBrainState
    bool     stale;
    datetime updated_ts;
    bool     global_pause;
-   string   regime;        // TREND_RUNNER, MEAN_REVERT, WHIPSAW_CHOP, NEUTRAL
-   double   lot_mult;      // 0.0 to 1.35 dynamic risk scaling
-   int      bias_dir;      // +1 = LONG ONLY, -1 = SHORT ONLY, 0 = BOTH
-   bool     block_symbol;  // True = block new entries on this symbol
-   double   tp_mult;       // Optional TP ATR override (0 = use EA input)
-   string   exit_action;   // HOLD, TIGHTEN_TRAIL, SCRATCH_EXIT, EMERGENCY_FLAT
+   string   regime;
+   double   lot_mult;
+   int      bias_dir;
+   bool     block_symbol;
+   double   tp_mult;
+   string   exit_action;
    string   reason;
 };
 AIBrainState g_AI;
@@ -131,7 +135,7 @@ string GetCleanSymbol()
    string s = _Symbol;
    StringToUpper(s);
    string known[] = {
-      "XAUUSD", "XAGUSD",
+      "XAUUSD", "XAGUSD", "USOIL",
       "USDJPY", "EURJPY", "GBPJPY", "AUDJPY", "CADJPY", "CHFJPY", "NZDJPY",
       "EURUSD", "GBPUSD", "USDCAD", "USDCHF", "AUDUSD", "NZDUSD"
    };
@@ -166,8 +170,14 @@ ulong ResolveSymbolMagic()
    if(clean == "EURJPY") return InpBaseMagicNumber + 5;
    if(clean == "GBPUSD") return InpBaseMagicNumber + 6;
    if(clean == "XAUUSD") return InpBaseMagicNumber + 7;
+   if(clean == "XAGUSD") return InpBaseMagicNumber + 8;
+   if(clean == "USOIL")  return InpBaseMagicNumber + 9;
+   if(clean == "GBPJPY") return InpBaseMagicNumber + 10;
+   if(clean == "AUDUSD") return InpBaseMagicNumber + 11;
+   if(clean == "NZDUSD") return InpBaseMagicNumber + 12;
+   if(clean == "USDCHF") return InpBaseMagicNumber + 13;
 
-   ulong hash = 10;
+   ulong hash = 20;
    for(int i = 0; i < StringLen(clean); i++)
       hash = (hash * 31 + StringGetCharacter(clean, i)) % 899;
    return InpBaseMagicNumber + 100 + hash;
@@ -371,6 +381,7 @@ void RefreshAIBrainState()
       g_AI.reason       = "Pair not in JSON (0.70x Safe Cap)";
    }
 }
+
 //+------------------------------------------------------------------+
 //| DSP 1: Ehlers 2-Pole Butterworth SuperSmoother (Zero-Alias)      |
 //+------------------------------------------------------------------+
@@ -486,47 +497,42 @@ double CalcKER(const double &close[], int total, int period)
 //+------------------------------------------------------------------+
 bool CalcSessionVWAPandOFI(const MqlRates &rates[], int total, double &vwap, double &zScore, double &ofiNorm)
 {
-   if(total < 15) return false;
-   MqlDateTime dtRef;
-   TimeToStruct(rates[1].time, dtRef);
-
-   double sumPV = 0.0, sumPV2 = 0.0, sumV = 0.0;
-   int count = 0;
-
-   for(int i = 1; i < total; i++)
-   {
-      MqlDateTime dti;
-      TimeToStruct(rates[i].time, dti);
-      if((dti.year != dtRef.year || dti.day_of_year != dtRef.day_of_year) && count >= 12)
-         break;
-
-      double tp = (rates[i].high + rates[i].low + rates[i].close) / 3.0;
-      double v  = (double)MathMax(rates[i].tick_volume, 1);
-      sumPV  += tp * v;
-      sumPV2 += tp * tp * v;
-      sumV   += v;
-      count++;
-   }
-
-   if(sumV <= 0.0 || count < 4) return false;
-   vwap = sumPV / sumV;
-   double variance = MathMax((sumPV2 / sumV) - (vwap * vwap), 1e-12);
-   double stdDev   = MathSqrt(variance);
-   zScore = (rates[1].close - vwap) / stdDev;
-
-   double ofiSum = 0.0, volSum = 0.0;
-   int ofiBars = MathMin(3, total - 1);
-   double pt = MathMax(symInfo.Point(), 1e-9);
-   for(int i = 1; i <= ofiBars; i++)
-   {
-      double rng = MathMax(rates[i].high - rates[i].low, pt);
-      double pressure = ((rates[i].close - rates[i].low) - (rates[i].high - rates[i].close)) / rng;
-      double v = (double)MathMax(rates[i].tick_volume, 1);
-      ofiSum += pressure * v;
-      volSum += v;
-   }
-   ofiNorm = (volSum > 0.0) ? (ofiSum / volSum) : 0.0;
-   return true;
+if(total < 15) return false;
+MqlDateTime dtRef;
+TimeToStruct(rates[1].time, dtRef);
+double sumPV = 0.0, sumPV2 = 0.0, sumV = 0.0;
+int count = 0;
+for(int i = 1; i < total; i++)
+{
+MqlDateTime dti;
+TimeToStruct(rates[i].time, dti);
+if((dti.year != dtRef.year || dti.day_of_year != dtRef.day_of_year) && count >= 12)
+break;
+double tp = (rates[i].high + rates[i].low + rates[i].close) / 3.0;
+double v  = (double)MathMax(rates[i].tick_volume, 1);
+sumPV  += tp * v;
+sumPV2 += tp * tp * v;
+sumV   += v;
+count++;
+}
+if(sumV <= 0.0 || count < 4) return false;
+vwap = sumPV / sumV;
+double variance = MathMax((sumPV2 / sumV) - (vwap * vwap), 1e-12);
+double stdDev   = MathSqrt(variance);
+zScore = (rates[1].close - vwap) / stdDev;
+double ofiSum = 0.0, volSum = 0.0;
+int ofiBars = MathMin(3, total - 1);
+double pt = MathMax(symInfo.Point(), 1e-9);
+for(int i = 1; i <= ofiBars; i++)
+{
+double rng = MathMax(rates[i].high - rates[i].low, pt);
+double pressure = ((rates[i].close - rates[i].low) - (rates[i].high - rates[i].close)) / rng;
+double v = (double)MathMax(rates[i].tick_volume, 1);
+ofiSum += pressure * v;
+volSum += v;
+}
+ofiNorm = (volSum > 0.0) ? (ofiSum / volSum) : 0.0;
+return true;
 }
 //+------------------------------------------------------------------+
 //| Native MQL5 Economic Calendar High-Impact News Shield            |
@@ -539,7 +545,7 @@ bool IsHighImpactNewsActive()
    string clean    = GetCleanSymbol();
    string baseCcy  = StringSubstr(clean, 0, 3);
    string quoteCcy = StringSubstr(clean, 3, 3);
-   if(StringFind(clean, "XAU") >= 0 || StringFind(clean, "XAG") >= 0)
+   if(StringFind(clean, "XAU") >= 0 || StringFind(clean, "XAG") >= 0 || StringFind(clean, "OIL") >= 0)
    {
       baseCcy  = "USD";
       quoteCcy = "USD";
@@ -655,6 +661,41 @@ double CalcRiskBasedLots(double slDistancePrice, double aiMult)
    int lotDigits = (stepLot >= 1.0) ? 0 : (stepLot >= 0.1) ? 1 : 2;
    return NormalizeDouble(lots, lotDigits);
 }
+
+//+------------------------------------------------------------------+
+//| Toggleable Anti-Hedging Check (Account-Wide Symbol Lock)         |
+//+------------------------------------------------------------------+
+bool HasAnySymbolPosition()
+{
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      if(posInfo.SelectByIndex(i))
+      {
+         if(posInfo.Symbol() == _Symbol)
+            return true;
+      }
+   }
+   return false;
+}
+
+//+------------------------------------------------------------------+
+//| Toggleable Friday-Only / Daily Hard Close Window Check           |
+//+------------------------------------------------------------------+
+bool IsForcedFlattenTime(const MqlDateTime &dt)
+{
+   bool afterCutoff = (dt.hour > InpHardCloseHour || (dt.hour == InpHardCloseHour && dt.min >= InpHardCloseMinute));
+   if(!afterCutoff)
+      return false;
+
+   if(InpUseDailyHardClose)
+      return true;
+
+   if(InpUseFridayClose && dt.day_of_week == FRIDAY)
+      return true;
+
+   return false;
+}
+
 //+------------------------------------------------------------------+
 //| Position Count & Management (Partial Close + Asymmetric Trail)   |
 //+------------------------------------------------------------------+
@@ -689,7 +730,7 @@ void CloseAllPositions(string reason)
          }
       }
    }
-   PrintFormat("[%s | v3] Position Closed: %s", _Symbol, reason);
+   PrintFormat("[%s | v3.04] Position Closed: %s", _Symbol, reason);
 }
 
 void ManageOpenPosition(double atrM5, double netPnL)
@@ -787,31 +828,29 @@ void ManageOpenPosition(double atrM5, double netPnL)
             double trailSL = NormalizeDouble(bid - trailDist, digits);
             if(trailSL > newSL) newSL = trailSL;
          }
-         if(newSL > curSL + point && (bid - newSL) >= minStop)
+            if(newSL > curSL + point && (bid - newSL) >= minStop)
             trade.PositionModify(ticket, newSL, curTP);
       }
-      else if(posInfo.PositionType() == POSITION_TYPE_SELL)
-      {
+         else if(posInfo.PositionType() == POSITION_TYPE_SELL)
+         {
          if(freezeDist > 0.0 && ((curSL > 0.0 && (curSL - ask) <= freezeDist) || (curTP > 0.0 && (ask - curTP) <= freezeDist)))
-            continue;
-
+         continue;
          double newSL = curSL;
          if(gain >= beTrig)
          {
-            double beSL = NormalizeDouble(openP - beLock, digits);
-            if(newSL == 0.0 || beSL < newSL) newSL = beSL;
+         double beSL = NormalizeDouble(openP - beLock, digits);
+         if(newSL == 0.0 || beSL < newSL) newSL = beSL;
          }
          if(gain >= (beTrig + trailDist * 0.5))
          {
-            double trailSL = NormalizeDouble(ask + trailDist, digits);
-            if(newSL == 0.0 || trailSL < newSL) newSL = trailSL;
+         double trailSL = NormalizeDouble(ask + trailDist, digits);
+         if(newSL == 0.0 || trailSL < newSL) newSL = trailSL;
          }
          if(newSL > 0.0 && (curSL == 0.0 || newSL < curSL - point) && (newSL - ask) >= minStop)
-            trade.PositionModify(ticket, newSL, curTP);
-      }
+         trade.PositionModify(ticket, newSL, curTP);
+         }
    }
 }
-
 //+------------------------------------------------------------------+
 //| Live Left-Corner Institutional Telemetry HUD                     |
 //+------------------------------------------------------------------+
@@ -824,14 +863,16 @@ void UpdateHUD(double spreadPts, double atrM5, int posCount, double netPnL)
    string m15Str   = (g_HudM15Trend == 1) ? "BULL" : (g_HudM15Trend == -1) ? "BEAR" : "FLAT";
    string biasStr  = (g_AI.bias_dir == 1) ? "LONG ONLY" : (g_AI.bias_dir == -1) ? "SHORT ONLY" : "BOTH";
    string aiStatus = !g_AI.connected ? "STANDALONE" : (g_AI.stale ? "STALE (SAFE)" : "CONNECTED");
+   string exitMode = InpUseDailyHardClose ? "DAILY-CLOSE" : (InpUseFridayClose ? "FRI-CLOSE" : "PURE-PRICE");
 
    string hud = StringFormat(
-      "=== MyTrader97 AI Quantum v3.03 (MTF + Hard-SL + Partial) ===\n"
+      "=== MyTrader97 AI Quantum v3.04 (%s | AntiHedge=%s) ===\n"
       "Symbol: %s | Magic: %I64u | Risk/Trade: %.2f%% (Next Lot: %.2f)\n"
       "AI Bridge: %s | Regime: %s | Bias: %s (x%.2f)\n"
       "MTF Trend: H1=%s / M15=%s | KER(M5): %.2f | VWAP Z: %+.2f | OFI: %+.2f\n"
       "Spread: %.1f pts | ATR(M5): %.5f | Gate: %s\n"
       "Active Pos: %d | Open PnL: $%.2f | Note: %s",
+      exitMode, InpAntiHedgingLock ? "ON" : "OFF",
       _Symbol, g_MagicNumber, InpRiskPerTradePct, nextLots,
       aiStatus, g_AI.regime, biasStr, g_AI.lot_mult,
       h1Str, m15Str, g_HudKER, g_HudVwapZ, g_HudOFI,
@@ -840,6 +881,7 @@ void UpdateHUD(double spreadPts, double atrM5, int posCount, double netPnL)
    );
    Comment(hud);
 }
+
 //+------------------------------------------------------------------+
 //| Expert Initialization & Deinitialization                         |
 //+------------------------------------------------------------------+
@@ -864,7 +906,6 @@ int OnInit()
    if(hATR_M5 == INVALID_HANDLE)
       return INIT_FAILED;
 
-   // Reconstruct true start-of-day balance anchor even after mid-day EA restart
    MqlDateTime initDt;
    TimeToStruct(TimeTradeServer(), initDt);
    datetime initDayStart = StructToTime(initDt) - (initDt.hour * 3600 + initDt.min * 60 + initDt.sec);
@@ -890,17 +931,19 @@ int OnInit()
    ResetAIDefaults("Initializing...");
    RefreshAIBrainState();
 
-   PrintFormat("[%s] MyTrader97_AITurbo v3.03 Ready | Magic=%I64u | Risk=%.2f%% | DayStartBal=%.2f",
-               _Symbol, g_MagicNumber, InpRiskPerTradePct, g_DayStartBalance);
+   PrintFormat("[%s] MyTrader97_AITurbo v3.04 Ready | Magic=%I64u | FriClose=%s | AntiHedge=%s",
+               _Symbol, g_MagicNumber,
+               InpUseFridayClose ? "ON" : "OFF",
+               InpAntiHedgingLock ? "ON" : "OFF");
    return INIT_SUCCEEDED;
 }
+
 void OnDeinit(const int reason)
 {
    if(hATR_M5 != INVALID_HANDLE)
       IndicatorRelease(hATR_M5);
    Comment("");
 }
-
 
 //+------------------------------------------------------------------+
 //| Main Tick Execution Loop                                         |
@@ -915,7 +958,6 @@ void OnTick()
    datetime dayStart = StructToTime(dt) - (dt.hour * 3600 + dt.min * 60 + dt.sec);
    int dayKey = dt.year * 1000 + dt.day_of_year;
 
-   // Reset Daily Drawdown Anchor
    if(dayKey != g_LastDayKey)
    {
       g_LastDayKey      = dayKey;
@@ -943,12 +985,12 @@ void OnTick()
       UpdateHUD(spreadPoints, atrM5, posCount, openPnL);
    }
 
-   // Pre-Rollover Flatten Protection (20:30 Server Time)
-   if(dt.hour > InpHardCloseHour || (dt.hour == InpHardCloseHour && dt.min >= InpHardCloseMinute))
+   // Toggleable Friday-Only (or Daily if enabled) Flatten Protection
+   if(IsForcedFlattenTime(dt))
    {
-      g_LastRejectReason = "PRE-ROLLOVER FLAT";
+      g_LastRejectReason = InpUseFridayClose ? "FRIDAY WEEKEND FLAT" : "DAILY SESSION FLAT";
       if(posCount > 0)
-         CloseAllPositions("Pre-Rollover Session Cutoff");
+         CloseAllPositions(g_LastRejectReason);
       return;
    }
 
@@ -970,6 +1012,13 @@ void OnTick()
    {
       g_LastRejectReason = "MANAGING POSITION";
       ManageOpenPosition(atrM5, openPnL);
+      return;
+   }
+
+   // Toggleable Anti-Hedging Lock: Block new entries if ANY position exists on _Symbol
+   if(InpAntiHedgingLock && HasAnySymbolPosition())
+   {
+      g_LastRejectReason = "ANTI-HEDGE LOCKED";
       return;
    }
 
@@ -998,7 +1047,7 @@ void OnTick()
    double ssM15_1 = CalcSuperSmoother(closeM15, m15Copied, InpM15_SuperSmoothPeriod, 1);
    int m15Trend   = (closeM15[1] > ssM15_1) ? 1 : (closeM15[1] < ssM15_1) ? -1 : 0;
 
-   // 3. M5 Execution Precision DSP (200 bars ensures full 00:00-06:00 Asian range through 11:00)
+   // 3. M5 Execution Precision DSP
    MqlRates m5[];
    ArraySetAsSeries(m5, true);
    int m5Copied = CopyRates(_Symbol, PERIOD_M5, 0, 200, m5);
@@ -1031,13 +1080,16 @@ void OnTick()
    g_HudKER      = ker;
    g_HudVwapZ    = vwapZ;
    g_HudOFI      = ofi;
+
    // Entry Gate Checks
    if(g_DailyHaltActive)
    {
       g_LastRejectReason = "DAILY HALT";
       return;
    }
-   if(dt.hour < InpTradeStartHour || dt.hour >= InpTradeEndHour)
+   int activeEndHour = (InpUseFridayClose && dt.day_of_week == FRIDAY) ? InpFridayCutoffHour : InpTradeEndHour;
+   if(dt.day_of_week == SATURDAY || dt.day_of_week == SUNDAY ||
+      dt.hour < InpTradeStartHour || dt.hour >= activeEndHour)
    {
       g_LastRejectReason = "OUTSIDE SESSION";
       return;
@@ -1073,151 +1125,139 @@ void OnTick()
    string engineTag  = "";
    double tpScaleAdj = 1.0;
 
-   //--- ENGINE B: Momentum Breakout + 3-Bar Fair Value Gap (Requires H1 + M15 Alignment)
+   //--- ENGINE B: Momentum Breakout + 3-Bar Fair Value Gap
    if(InpEnableEngineB && ker >= InpBreakout_MinKER && (!g_AI.connected || g_AI.regime != "WHIPSAW_CHOP"))
-   {
-      double swingHigh = m5[2].high;
-      double swingLow  = m5[2].low;
-      for(int b = 3; b < 2 + InpBreakout_Lookback && b < m5Copied; b++)
-      {
-         if(m5[b].high > swingHigh) swingHigh = m5[b].high;
-         if(m5[b].low  < swingLow)  swingLow  = m5[b].low;
-      }
-      double bullFVG = m5[1].low - m5[3].high;
-      double bearFVG = m5[3].low - m5[1].high;
-
-      if(h1Trend == 1 && m15Trend == 1 && kVel > 0.0 && m5[1].close > swingHigh &&
-         bullFVG >= (atrM5 * InpFVG_MinGap_ATR) && ofi >= InpOFI_MinImpulse)
-      {
-         signalDir  = 1;
-         engineTag  = "MT97v3_FVG_Buy";
-         tpScaleAdj = 1.15;
-      }
-      else if(h1Trend == -1 && m15Trend == -1 && kVel < 0.0 && m5[1].close < swingLow &&
-              bearFVG >= (atrM5 * InpFVG_MinGap_ATR) && ofi <= -InpOFI_MinImpulse)
-      {
-         signalDir  = -1;
-         engineTag  = "MT97v3_FVG_Sell";
-         tpScaleAdj = 1.15;
-      }
-   }
-
-   //--- ENGINE A: Quantum Hilbert LeadSine + Session VWAP Pullback (Requires H1 + M15 Alignment)
-   if(signalDir == 0 && InpEnableEngineA && ker >= InpKER_MinChop && ker <= InpKER_MaxPullback)
-   {
-      bool buyTrigger  = (lead2 <= sine2 && lead1 > sine1 && sine1 <= -InpHilbert_Trigger) ||
-                         (m5[1].close > ssM5_1 && vwapZ <= -InpVWAP_EntryZScore && ofi >= InpOFI_MinImpulse);
-      bool sellTrigger = (lead2 >= sine2 && lead1 < sine1 && sine1 >= InpHilbert_Trigger) ||
-                         (m5[1].close < ssM5_1 && vwapZ >= InpVWAP_EntryZScore && ofi <= -InpOFI_MinImpulse);
-
-      if(h1Trend == 1 && m15Trend == 1 && kVel > 0.0 && buyTrigger && ofi > 0.0)
-      {
-         signalDir = 1;
-         engineTag = "MT97v3_DSP_Buy";
-      }
-      else if(h1Trend == -1 && m15Trend == -1 && kVel < 0.0 && sellTrigger && ofi < 0.0)
-      {
-         signalDir = -1;
-         engineTag = "MT97v3_DSP_Sell";
-      }
-   }
-
-   //--- ENGINE C: Asian Range Liquidity Sweep (London Open Stop-Hunt, Non-Opposing H1)
-   if(signalDir == 0 && InpEnableEngineC && ker < InpBreakout_MinKER &&
-      dt.hour >= InpAsianEndHour && dt.hour < InpSweepEndHour)
-   {
-      double asianHigh = -1.0, asianLow = 9999999.0;
-      int asianBars = 0;
-      for(int k = 2; k < m5Copied; k++)
-      {
-         MqlDateTime dtk;
-         TimeToStruct(m5[k].time, dtk);
-         if(dtk.year == dt.year && dtk.day_of_year == dt.day_of_year &&
-            dtk.hour >= InpAsianStartHour && dtk.hour < InpAsianEndHour)
-         {
-            if(m5[k].high > asianHigh) asianHigh = m5[k].high;
-            if(m5[k].low  < asianLow)  asianLow  = m5[k].low;
-            asianBars++;
-         }
-      }
-      if(asianBars >= 12 && (asianHigh - asianLow) >= atrM5 * 1.1)
-      {
-         double lowerWick = MathMin(m5[1].open, m5[1].close) - m5[1].low;
-         double upperWick = m5[1].high - MathMax(m5[1].open, m5[1].close);
-         double minWick   = atrM5 * InpSweepMinWick_ATR;
-
-         if(h1Trend != -1 && m5[1].low < asianLow && m5[1].close > asianLow &&
-            lowerWick >= minWick && ofi >= InpOFI_MinImpulse)
-         {
-            signalDir  = 1;
-            engineTag  = "MT97v3_Sweep_Buy";
-            tpScaleAdj = 0.85;
-         }
-         else if(h1Trend != 1 && m5[1].high > asianHigh && m5[1].close < asianHigh &&
-                 upperWick >= minWick && ofi <= -InpOFI_MinImpulse)
-         {
-            signalDir  = -1;
-            engineTag  = "MT97v3_Sweep_Sell";
-            tpScaleAdj = 0.85;
-         }
-      }
-   }
-
-   if(signalDir == 0) return;
-
-   // Enforce AI Directional Bias Filter
-   if(g_AI.connected && !g_AI.stale && g_AI.bias_dir != 0 && signalDir != g_AI.bias_dir)
-   {
-      g_LastRejectReason = "AI BIAS FILTERED";
-      return;
-   }
-
-   // Calculate Hard Initial SL, TP & Tick-Value Risk-Based Lots (Respecting Broker Stops Level)
-   int    digits    = symInfo.Digits();
-   long   stopLevel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
-   double minStop   = MathMax(stopLevel * point, 10 * point);
-   double slDist    = MathMax(atrM5 * InpInitialSL_ATR, minStop);
-   double tpMult    = ((g_AI.connected && g_AI.tp_mult > 0.5) ? g_AI.tp_mult : InpScalpTP_ATR_Mult) * tpScaleAdj;
-   double tpDist    = MathMax(atrM5 * tpMult, minStop);
-   double lots      = CalcRiskBasedLots(slDist, g_AI.lot_mult);
-
-   if(signalDir == 1)
-   {
-      double sl = NormalizeDouble(ask - slDist, digits);
-      double tp = NormalizeDouble(ask + tpDist, digits);
-      if(trade.Buy(lots, _Symbol, ask, sl, tp, engineTag))
-      {
-         g_PartialDonePosId = 0;
-         g_LastRejectReason = "EXECUTED BUY";
-      }
-   }
-   else if(signalDir == -1)
-   {
-      double sl = NormalizeDouble(bid + slDist, digits);
-      double tp = NormalizeDouble(bid - tpDist, digits);
-      if(trade.Sell(lots, _Symbol, bid, sl, tp, engineTag))
-      {
-         g_PartialDonePosId = 0;
-         g_LastRejectReason = "EXECUTED SELL";
-      }
-   }
+{
+double swingHigh = m5[2].high;
+double swingLow  = m5[2].low;
+for(int b = 3; b < 2 + InpBreakout_Lookback && b < m5Copied; b++)
+{
+if(m5[b].high > swingHigh) swingHigh = m5[b].high;
+if(m5[b].low  < swingLow)  swingLow  = m5[b].low;
 }
-
+double bullFVG = m5[1].low - m5[3].high;
+double bearFVG = m5[3].low - m5[1].high;
+if(h1Trend == 1 && m15Trend == 1 && kVel > 0.0 && m5[1].close > swingHigh &&
+bullFVG >= (atrM5 * InpFVG_MinGap_ATR) && ofi >= InpOFI_MinImpulse)
+{
+signalDir  = 1;
+engineTag  = "MT97v3_FVG_Buy";
+tpScaleAdj = 1.15;
+}
+else if(h1Trend == -1 && m15Trend == -1 && kVel < 0.0 && m5[1].close < swingLow &&
+bearFVG >= (atrM5 * InpFVG_MinGap_ATR) && ofi <= -InpOFI_MinImpulse)
+{
+signalDir  = -1;
+engineTag  = "MT97v3_FVG_Sell";
+tpScaleAdj = 1.15;
+}
+}
+//--- ENGINE A: Quantum Hilbert LeadSine + Session VWAP Pullback
+if(signalDir == 0 && InpEnableEngineA && ker >= InpKER_MinChop && ker <= InpKER_MaxPullback)
+{
+bool buyTrigger  = (lead2 <= sine2 && lead1 > sine1 && sine1 <= -InpHilbert_Trigger) ||
+(m5[1].close > ssM5_1 && vwapZ <= -InpVWAP_EntryZScore && ofi >= InpOFI_MinImpulse);
+bool sellTrigger = (lead2 >= sine2 && lead1 < sine1 && sine1 >= InpHilbert_Trigger) ||
+(m5[1].close < ssM5_1 && vwapZ >= InpVWAP_EntryZScore && ofi <= -InpOFI_MinImpulse);
+if(h1Trend == 1 && m15Trend == 1 && kVel > 0.0 && buyTrigger && ofi > 0.0)
+{
+signalDir = 1;
+engineTag = "MT97v3_DSP_Buy";
+}
+else if(h1Trend == -1 && m15Trend == -1 && kVel < 0.0 && sellTrigger && ofi < 0.0)
+{
+signalDir = -1;
+engineTag = "MT97v3_DSP_Sell";
+}
+}
+//--- ENGINE C: Asian Range Liquidity Sweep
+if(signalDir == 0 && InpEnableEngineC && ker < InpBreakout_MinKER &&
+dt.hour >= InpAsianEndHour && dt.hour < InpSweepEndHour)
+{
+double asianHigh = -1.0, asianLow = 9999999.0;
+int asianBars = 0;
+for(int k = 2; k < m5Copied; k++)
+{
+MqlDateTime dtk;
+TimeToStruct(m5[k].time, dtk);
+if(dtk.year == dt.year && dtk.day_of_year == dt.day_of_year &&
+dtk.hour >= InpAsianStartHour && dtk.hour < InpAsianEndHour)
+{
+if(m5[k].high > asianHigh) asianHigh = m5[k].high;
+if(m5[k].low  < asianLow)  asianLow  = m5[k].low;
+asianBars++;
+}
+}
+if(asianBars >= 12 && (asianHigh - asianLow) >= atrM5 * 1.1)
+{
+double lowerWick = MathMin(m5[1].open, m5[1].close) - m5[1].low;
+double upperWick = m5[1].high - MathMax(m5[1].open, m5[1].close);
+double minWick   = atrM5 * InpSweepMinWick_ATR;
+if(h1Trend != -1 && m5[1].low < asianLow && m5[1].close > asianLow &&
+lowerWick >= minWick && ofi >= InpOFI_MinImpulse)
+{
+signalDir  = 1;
+engineTag  = "MT97v3_Sweep_Buy";
+tpScaleAdj = 0.85;
+}
+else if(h1Trend != 1 && m5[1].high > asianHigh && m5[1].close < asianHigh &&
+upperWick >= minWick && ofi <= -InpOFI_MinImpulse)
+{
+signalDir  = -1;
+engineTag  = "MT97v3_Sweep_Sell";
+tpScaleAdj = 0.85;
+}
+}
+}
+if(signalDir == 0) return;
+// Enforce AI Directional Bias Filter
+if(g_AI.connected && !g_AI.stale && g_AI.bias_dir != 0 && signalDir != g_AI.bias_dir)
+{
+g_LastRejectReason = "AI BIAS FILTERED";
+return;
+}
+// Calculate Hard Initial SL, TP & Tick-Value Risk-Based Lots
+int    digits    = symInfo.Digits();
+long   stopLevel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
+double minStop   = MathMax(stopLevel * point, 10 * point);
+double slDist    = MathMax(atrM5 * InpInitialSL_ATR, minStop);
+double tpMult    = ((g_AI.connected && g_AI.tp_mult > 0.5) ? g_AI.tp_mult : InpScalpTP_ATR_Mult) * tpScaleAdj;
+double tpDist    = MathMax(atrM5 * tpMult, minStop);
+double lots      = CalcRiskBasedLots(slDist, g_AI.lot_mult);
+if(signalDir == 1)
+{
+double sl = NormalizeDouble(ask - slDist, digits);
+double tp = NormalizeDouble(ask + tpDist, digits);
+if(trade.Buy(lots, _Symbol, ask, sl, tp, engineTag))
+{
+g_PartialDonePosId = 0;
+g_LastRejectReason = "EXECUTED BUY";
+}
+}
+else if(signalDir == -1)
+{
+double sl = NormalizeDouble(bid + slDist, digits);
+double tp = NormalizeDouble(bid - tpDist, digits);
+if(trade.Sell(lots, _Symbol, bid, sl, tp, engineTag))
+{
+g_PartialDonePosId = 0;
+g_LastRejectReason = "EXECUTED SELL";
+}
+}
+}
 //+------------------------------------------------------------------+
 //| Genetic Optimization Fitness Function (Strategy Tester)          |
 //+------------------------------------------------------------------+
 double OnTester()
 {
-   double profit = TesterStatistics(STAT_PROFIT);
-   double pf     = TesterStatistics(STAT_PROFIT_FACTOR);
-   double ddPct  = TesterStatistics(STAT_EQUITY_DDREL_PERCENT);
-   double trades = TesterStatistics(STAT_TRADES);
-
-   if(profit <= 0.0 || trades < 60.0 || pf <= 1.25 || ddPct > 15.0)
-      return 0.0;
-
-   double tradeFactor = MathMin(trades / 120.0, 3.0);
-   double ddPenalty   = MathMax(ddPct, 1.5);
-   return (profit * pf * tradeFactor) / ddPenalty;
+double profit = TesterStatistics(STAT_PROFIT);
+double pf     = TesterStatistics(STAT_PROFIT_FACTOR);
+double ddPct  = TesterStatistics(STAT_EQUITY_DDREL_PERCENT);
+double trades = TesterStatistics(STAT_TRADES);
+if(profit <= 0.0 || trades < 25.0 || pf <= 1.15 || ddPct > 20.0)
+return 0.0;
+double tradeFactor = MathMin(trades / 60.0, 3.0);
+double ddPenalty   = MathMax(ddPct, 1.5);
+return (profit * pf * tradeFactor) / ddPenalty;
 }
 //+------------------------------------------------------------------+
