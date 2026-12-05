@@ -20,6 +20,30 @@ on:
           - "m"
           - "c"
           - "none"
+      friday_close:
+        description: "Phase 1/2 Toggle: Close Open Trades on Friday Evening (true = Phase 1, false = Phase 2)"
+        required: true
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+      anti_hedging:
+        description: "Anti-Hedging Lock: Block Opposite/Duplicate Trades on Same Symbol"
+        required: true
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+      daily_close:
+        description: "Daily Night Close (Keep false for Swap-Free Accounts)"
+        required: true
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
       date_from:
         description: "Test Start Date (YYYY.MM.DD)"
         required: true
@@ -47,43 +71,30 @@ jobs:
       matrix:
         include:
           - base_symbol: XAUUSD
-            preset: MT97_XAUUSD_v3_opt.set
             max_spread: 45
           - base_symbol: XAGUSD
-            preset: MT97_XAGUSD_v3_opt.set
             max_spread: 35
           - base_symbol: USOIL
-            preset: MT97_USOIL_v3_opt.set
             max_spread: 40
           - base_symbol: USDJPY
-            preset: MT97_USDJPY_v3_opt.set
             max_spread: 22
           - base_symbol: EURUSD
-            preset: MT97_EURUSD_v3_opt.set
             max_spread: 20
           - base_symbol: GBPUSD
-            preset: MT97_GBPUSD_v3_opt.set
             max_spread: 22
           - base_symbol: USDCAD
-            preset: MT97_USDCAD_v3_opt.set
             max_spread: 24
           - base_symbol: AUDUSD
-            preset: MT97_AUDUSD_v3_opt.set
             max_spread: 22
           - base_symbol: NZDUSD
-            preset: MT97_NZDUSD_v3_opt.set
             max_spread: 24
           - base_symbol: USDCHF
-            preset: MT97_USDCHF_v3_opt.set
             max_spread: 22
           - base_symbol: EURJPY
-            preset: MT97_EURJPY_v3_opt.set
             max_spread: 28
           - base_symbol: AUDJPY
-            preset: MT97_AUDJPY_v3_opt.set
             max_spread: 28
           - base_symbol: GBPJPY
-            preset: MT97_GBPJPY_v3_opt.set
             max_spread: 32
 
     steps:
@@ -144,62 +155,63 @@ jobs:
           Start-Sleep -Seconds 25
           if (-not $warm.HasExited) { Stop-Process -Id $warm.Id -Force; Start-Sleep -Seconds 3 }
 
-          $setFile = Get-ChildItem -Path "." -Recurse -Filter "${{ matrix.preset }}" | Select-Object -First 1
-          if ($setFile) {
-            Write-Host "Using custom v3 preset: $($setFile.FullName)"
-            $setLines = Get-Content $setFile.FullName | Where-Object { $_ -and -not $_.StartsWith(";") -and -not $_.StartsWith("#") }
-          } else {
-            Write-Host "No ${{ matrix.preset }} found in repo - using built-in v3 genetic optimization ranges..."
-            $spreadCap = "${{ matrix.max_spread }}"
-                        $setLines = @(
-              "InpRiskPerTradePct=0.75||0.75||0.25||1.00||N",
-              "InpMaxLotHardCap=1.50||1.50||0.50||2.00||N",
-              "InpMaxDailyLossPct=3.00||3.00||1.00||5.00||N",
-              "InpMaxConsecLosses=3||3||1||5||N",
-              "InpMaxSpreadPoints=$spreadCap||$spreadCap||5||80||N",
-              "InpMaxSpread_ATR_Ratio=0.14||0.14||0.02||0.25||N",
-              "InpAutoMagicBySymbol=true||true||0||true||N",
-              "InpBaseMagicNumber=20263000||20263000||1||20263999||N",
-              "InpH1_SuperSmoothPeriod=40||30||10||60||N",
-              "InpM15_SuperSmoothPeriod=20||15||5||30||N",
-              "InpM5_SuperSmoothPeriod=14||10||4||22||N",
-              "InpKalmanGain=0.50||0.35||0.15||0.65||N",
-              "InpKER_Period=10||10||2||16||N",
-              "InpKER_MinChop=0.32||0.25||0.03||0.46||Y",
-              "InpKER_MaxPullback=0.80||0.70||0.05||0.90||N",
-              "InpEnableEngineA=true||false||0||true||Y",
-              "InpHilbert_Trigger=0.22||0.16||0.04||0.36||Y",
-              "InpVWAP_EntryZScore=1.45||1.15||0.15||2.05||Y",
-              "InpOFI_MinImpulse=0.18||0.10||0.04||0.30||Y",
-              "InpEnableEngineB=true||false||0||true||Y",
-              "InpBreakout_MinKER=0.65||0.55||0.05||0.80||Y",
-              "InpBreakout_Lookback=12||12||4||20||N",
-              "InpFVG_MinGap_ATR=0.25||0.20||0.05||0.40||N",
-              "InpEnableEngineC=true||false||0||true||Y",
-              "InpAsianStartHour=0||0||1||2||N",
-              "InpAsianEndHour=6||6||1||8||N",
-              "InpSweepEndHour=11||11||1||13||N",
-              "InpSweepMinWick_ATR=0.40||0.30||0.05||0.60||Y",
-              "InpInitialSL_ATR=1.80||1.40||0.20||2.40||Y",
-              "InpScalpTP_ATR_Mult=3.20||2.40||0.30||4.20||Y",
-              "InpUsePartialClose=true||true||0||true||N",
-              "InpPartialTP_ATR=1.40||1.10||0.20||2.00||Y",
-              "InpBreakEven_ATR=1.10||0.90||0.15||1.40||N",
-              "InpBreakEvenLock_ATR=0.20||0.15||0.05||0.35||N",
-              "InpTrailStep_ATR=0.60||0.45||0.10||0.90||N",
-              "InpCooldownSeconds=180||180||60||300||N",
-              "InpTradeStartHour=7||7||1||9||N",
-              "InpTradeEndHour=18||18||1||20||N",
-              "InpHardCloseHour=20||20||1||21||N",
-              "InpHardCloseMinute=30||30||15||45||N",
-              "InpUseNewsFilter=false||false||0||false||N",
-              "InpNewsBufferMins=30||30||15||60||N",
-              "InpUseAIBrain=false||false||0||false||N",
-              "InpAIFileName=ai_regime_v3.json",
-              "InpAIStaleSeconds=300||300||60||600||N"
-            )
+          $spreadCap  = "${{ matrix.max_spread }}"
+          $friClose   = "${{ github.event.inputs.friday_close }}"
+          $antiHedge  = "${{ github.event.inputs.anti_hedging }}"
+          $dailyClose = "${{ github.event.inputs.daily_close }}"
 
-          }
+          Write-Host "Using self-contained v3.04 ranges | FridayClose=$friClose | AntiHedge=$antiHedge | DailyClose=$dailyClose"
+          $setLines = @(
+            "InpRiskPerTradePct=0.75||0.75||0.25||1.00||N",
+            "InpMaxLotHardCap=1.50||1.50||0.50||2.00||N",
+            "InpMaxDailyLossPct=3.00||3.00||1.00||5.00||N",
+            "InpMaxConsecLosses=3||3||1||5||N",
+            "InpMaxSpreadPoints=$spreadCap||$spreadCap||5||80||N",
+            "InpMaxSpread_ATR_Ratio=0.14||0.14||0.02||0.25||N",
+            "InpAutoMagicBySymbol=true||true||0||true||N",
+            "InpBaseMagicNumber=20263000||20263000||1||20263999||N",
+            "InpAntiHedgingLock=$antiHedge||$antiHedge||0||$antiHedge||N",
+            "InpH1_SuperSmoothPeriod=40||30||10||60||N",
+            "InpM15_SuperSmoothPeriod=20||15||5||30||N",
+            "InpM5_SuperSmoothPeriod=14||10||4||22||N",
+            "InpKalmanGain=0.50||0.35||0.15||0.65||N",
+            "InpKER_Period=10||10||2||16||N",
+            "InpKER_MinChop=0.32||0.25||0.03||0.46||Y",
+            "InpKER_MaxPullback=0.80||0.70||0.05||0.90||N",
+            "InpEnableEngineA=true||false||0||true||Y",
+            "InpHilbert_Trigger=0.22||0.16||0.04||0.36||Y",
+            "InpVWAP_EntryZScore=1.45||1.15||0.15||2.05||Y",
+            "InpOFI_MinImpulse=0.18||0.10||0.04||0.30||Y",
+            "InpEnableEngineB=true||false||0||true||Y",
+            "InpBreakout_MinKER=0.65||0.55||0.05||0.80||Y",
+            "InpBreakout_Lookback=12||12||4||20||N",
+            "InpFVG_MinGap_ATR=0.25||0.20||0.05||0.40||N",
+            "InpEnableEngineC=true||false||0||true||Y",
+            "InpAsianStartHour=0||0||1||2||N",
+            "InpAsianEndHour=6||6||1||8||N",
+            "InpSweepEndHour=11||11||1||13||N",
+            "InpSweepMinWick_ATR=0.40||0.30||0.05||0.60||Y",
+            "InpInitialSL_ATR=1.80||1.40||0.20||2.40||Y",
+            "InpScalpTP_ATR_Mult=3.20||2.40||0.30||4.20||Y",
+            "InpUsePartialClose=true||true||0||true||N",
+            "InpPartialTP_ATR=1.40||1.10||0.20||2.00||Y",
+            "InpBreakEven_ATR=1.10||0.90||0.15||1.40||N",
+            "InpBreakEvenLock_ATR=0.20||0.15||0.05||0.35||N",
+            "InpTrailStep_ATR=0.60||0.45||0.10||0.90||N",
+            "InpCooldownSeconds=180||180||60||300||N",
+            "InpTradeStartHour=6||6||1||9||N",
+            "InpTradeEndHour=19||19||1||20||N",
+            "InpUseDailyHardClose=$dailyClose||$dailyClose||0||$dailyClose||N",
+            "InpUseFridayClose=$friClose||$friClose||0||$friClose||N",
+            "InpFridayCutoffHour=17||17||1||19||N",
+            "InpHardCloseHour=20||20||1||21||N",
+            "InpHardCloseMinute=30||30||15||45||N",
+            "InpUseNewsFilter=false||false||0||false||N",
+            "InpNewsBufferMins=30||30||15||60||N",
+            "InpUseAIBrain=false||false||0||false||N",
+            "InpAIFileName=ai_regime_v3.json",
+            "InpAIStaleSeconds=300||300||60||600||N"
+          )
 
           $optFlag = if ("${{ github.event.inputs.run_mode }}" -eq "optimize") { "2" } else { "0" }
           $fwdFlag = if ("${{ github.event.inputs.run_mode }}" -eq "optimize") { "2" } else { "0" }
@@ -246,7 +258,7 @@ jobs:
         shell: powershell
         run: |
           $fullSymbol = $env:FULL_SYMBOL
-          Write-Host "=== Running MT97 Quantum v3 (${{ github.event.inputs.run_mode }}) for $fullSymbol ==="
+          Write-Host "=== Running MT97 Quantum v3.04 (${{ github.event.inputs.run_mode }}) for $fullSymbol ==="
           $proc = Start-Process -FilePath "C:\MT5\terminal64.exe" -ArgumentList "/portable", "/skipupdate", "/config:`"C:\MT5\Config\run_$fullSymbol.ini`"" -PassThru -Wait
           Write-Host "$fullSymbol exited with code: $($proc.ExitCode)"
           Get-Process -Name "metatester64" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -258,17 +270,15 @@ jobs:
         if: ${{ github.event.inputs.run_mode == 'optimize' }}
         shell: powershell
         run: |
-          $parser = Get-ChildItem -Path "." -Recurse -Filter "parse_mt5_opt_xml.py" | Select-Object -First 1
-          if ($parser) {
-            Write-Host "Running repository parser: $($parser.FullName)"
-            python $parser.FullName --input-dir "C:\MT5\reports" --output-dir "C:\MT5\reports\live_sets" | Tee-Object -FilePath "C:\MT5\reports\summary_${{ matrix.base_symbol }}.md"
-          } else {
-            Write-Host "Running embedded v3 walk-forward parser..."
-            @'
+          Write-Host "Running embedded v3.04 walk-forward parser..."
+          @'
           import os, glob, xml.etree.ElementTree as ET
 
           SYM = os.environ.get("BASE_SYM", "UNKNOWN")
           SPREAD = int(os.environ.get("MAX_SPREAD", "25"))
+          FRI_CLOSE = os.environ.get("FRI_CLOSE", "true")
+          ANTI_HEDGE = os.environ.get("ANTI_HEDGE", "true")
+          DAILY_CLOSE = os.environ.get("DAILY_CLOSE", "false")
           MIN_IS_TRADES = 20
           MIN_FWD_TRADES = 6
           MIN_IS_PF = 1.15
@@ -355,13 +365,17 @@ jobs:
               os.makedirs(r"C:\MT5\reports\live_sets", exist_ok=True)
               set_name = f"MT97_{SYM}_v3_LIVE.set"
               lines = [
-                  f"; MyTrader97_AITurbo_v3.mq5 - LIVE Preset ({SYM}) | Pass #{pid} | IS PF={ipf:.2f} (N={it}) | FWD PF={fpf:.2f} (N={ft})",
+                  f"; MyTrader97_AITurbo_v3.mq5 (v3.04) - LIVE Preset ({SYM}) | Pass #{pid} | IS PF={ipf:.2f} (N={it}) | FWD PF={fpf:.2f} (N={ft})",
                   f"InpMaxSpreadPoints={SPREAD}",
+                  f"InpAntiHedgingLock={ANTI_HEDGE}",
+                  f"InpUseDailyHardClose={DAILY_CLOSE}",
+                  f"InpUseFridayClose={FRI_CLOSE}",
                   "InpUseNewsFilter=true",
                   "InpUseAIBrain=true",
               ]
+              skip = {"InpMaxSpreadPoints","InpAntiHedgingLock","InpUseDailyHardClose","InpUseFridayClose","InpUseNewsFilter","InpUseAIBrain"}
               for k, v in best.items():
-                  if k.startswith("Inp") and k.lower() not in METRICS and k not in ("InpMaxSpreadPoints","InpUseNewsFilter","InpUseAIBrain"):
+                  if k.startswith("Inp") and k.lower() not in METRICS and k not in skip:
                       val = int(v) if isinstance(v, float) and v.is_integer() else v
                       lines.append(f"{k}={val}")
               with open(os.path.join(r"C:\MT5\reports\live_sets", set_name), "w", encoding="utf-8", newline="\r\n") as f:
@@ -372,10 +386,13 @@ jobs:
               _, pid, ip, ipf, idd, it, fp, fpf, fdd, ft, _ = all_scored[0]
               print(f"| {SYM} | REJECTED | #{pid} | ${ip:+.2f} | {ipf:.2f} (N={it}) | {idd:.1f}% | ${fp:+.2f} | {fpf:.2f} (N={ft}) | {fdd:.1f}% | - |")
           '@ | Set-Content "C:\MT5\inline_parse.py"
-            $env:BASE_SYM = "${{ matrix.base_symbol }}"
-            $env:MAX_SPREAD = "${{ matrix.max_spread }}"
-            python "C:\MT5\inline_parse.py" | Tee-Object -FilePath "C:\MT5\reports\summary_${{ matrix.base_symbol }}.md"
-          }
+          $env:BASE_SYM = "${{ matrix.base_symbol }}"
+          $env:MAX_SPREAD = "${{ matrix.max_spread }}"
+          $env:FRI_CLOSE = "${{ github.event.inputs.friday_close }}"
+          $env:ANTI_HEDGE = "${{ github.event.inputs.anti_hedging }}"
+          $env:DAILY_CLOSE = "${{ github.event.inputs.daily_close }}"
+          python "C:\MT5\inline_parse.py" | Tee-Object -FilePath "C:\MT5\reports\summary_${{ matrix.base_symbol }}.md"
+
           if (Test-Path "C:\MT5\reports\summary_${{ matrix.base_symbol }}.md") {
             Get-Content "C:\MT5\reports\summary_${{ matrix.base_symbol }}.md" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
           }
@@ -421,7 +438,7 @@ jobs:
           rows.sort(key=lambda r: (0 if "APPROVED" in r else 1, r))
 
           header = [
-              "# MyTrader97 v3 - 13-Asset Walk-Forward Optimization Summary",
+              "# MyTrader97 v3.04 - 13-Asset Walk-Forward Optimization Summary",
               "",
               "| Symbol | Status | Pass | IS Profit | IS PF (Trades) | IS DD% | FWD Profit | FWD PF (Trades) | FWD DD% | Exported LIVE Preset |",
               "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
