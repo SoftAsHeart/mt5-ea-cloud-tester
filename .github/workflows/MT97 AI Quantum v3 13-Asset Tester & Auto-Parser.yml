@@ -1,4 +1,4 @@
-name: MT97 AI Quantum v3 13-Asset Tester & Auto-Parser
+name: MT97 AI Quantum v3.05 13-Asset Tester & Auto-Parser
 
 on:
   workflow_dispatch:
@@ -11,6 +11,14 @@ on:
         options:
           - optimize
           - backtest
+      use_ai_history:
+        description: "Phase 3 AI Replay: Replay ai_history_v3.csv in Tester (true = AI ON, false = Standalone)"
+        required: true
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
       symbol_suffix:
         description: "Account Suffix: m = Standard/Pro (Trial15), c = Standard Cent (Real50), none = Raw/Zero"
         required: true
@@ -21,21 +29,21 @@ on:
           - "c"
           - "none"
       friday_close:
-        description: "Phase 1/2 Toggle: Close Open Trades on Friday Evening (true = Phase 1, false = Phase 2)"
+        description: "Close Open Trades on Friday Evening (false = Run #4 Winner, true = Friday Close)"
         required: true
-        default: "true"
+        default: "false"
         type: choice
         options:
-          - "true"
           - "false"
+          - "true"
       anti_hedging:
-        description: "Anti-Hedging Lock: Block Opposite/Duplicate Trades on Same Symbol"
+        description: "Anti-Hedging Lock: Block Opposite/Duplicate Trades on Same Symbol (false = Run #4 Winner)"
         required: true
-        default: "true"
+        default: "false"
         type: choice
         options:
-          - "true"
           - "false"
+          - "true"
       daily_close:
         description: "Daily Night Close (Keep false for Swap-Free Accounts)"
         required: true
@@ -63,7 +71,7 @@ on:
 
 jobs:
   run-mt5-v3-matrix:
-    name: ${{ matrix.base_symbol }} v3 (${{ github.event.inputs.run_mode }})
+    name: ${{ matrix.base_symbol }} v3.05 (${{ github.event.inputs.run_mode }} | AI=${{ github.event.inputs.use_ai_history }})
     runs-on: windows-latest
     timeout-minutes: 120
     strategy:
@@ -96,7 +104,6 @@ jobs:
             max_spread: 28
           - base_symbol: GBPJPY
             max_spread: 32
-
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v6
@@ -117,14 +124,19 @@ jobs:
           Get-ChildItem "C:\MT5" -Directory -Recurse | Where-Object { $_.Name -in @("Config", "Bases") -and $_.Parent.FullName -ne "C:\MT5" } | ForEach-Object {
             Copy-Item $_.FullName -Destination "C:\MT5\" -Recurse -Force
           }
-      - name: Stage v3 EA, Compile MQ5, Warmup Exness & Build Tester INI
+
+      - name: Stage v3.05 EA & AI History CSV, Compile MQ5 & Build Tester INI
         env:
           DEMO_LOGIN: ${{ secrets.EXNESS_DEMO_LOGIN }}
           DEMO_PASS: ${{ secrets.EXNESS_DEMO_PASS }}
           DEMO_SERVER: ${{ secrets.EXNESS_DEMO_SERVER }}
         shell: powershell
         run: |
+          $commonFiles = Join-Path $env:APPDATA "MetaQuotes\Terminal\Common\Files"
           New-Item -ItemType Directory -Force -Path "C:\MT5\MQL5\Experts"
+          New-Item -ItemType Directory -Force -Path "C:\MT5\MQL5\Files"
+          New-Item -ItemType Directory -Force -Path "C:\MT5\Tester\Files"
+          New-Item -ItemType Directory -Force -Path $commonFiles
           New-Item -ItemType Directory -Force -Path "C:\MT5\Config"
           New-Item -ItemType Directory -Force -Path "C:\MT5\reports"
 
@@ -132,6 +144,18 @@ jobs:
           $fullSymbol = "${{ matrix.base_symbol }}$sfx"
           "FULL_SYMBOL=$fullSymbol" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "Resolved Broker Symbol: $fullSymbol"
+
+          $useAI = "${{ github.event.inputs.use_ai_history }}"
+          $histCsv = Get-ChildItem -Path "." -Recurse -Filter "ai_history_v3.csv" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($null -ne $histCsv) {
+            Copy-Item $histCsv.FullName -Destination "C:\MT5\MQL5\Files\ai_history_v3.csv" -Force
+            Copy-Item $histCsv.FullName -Destination "C:\MT5\Tester\Files\ai_history_v3.csv" -Force
+            Copy-Item $histCsv.FullName -Destination (Join-Path $commonFiles "ai_history_v3.csv") -Force
+            Write-Host "Staged ai_history_v3.csv ($($histCsv.Length) bytes) -> MQL5\Files & Common\Files"
+          } else {
+            Write-Warning "ai_history_v3.csv not found in repository; EA will run in standalone DSP mode."
+            $useAI = "false"
+          }
 
           Get-ChildItem -Path "." -Recurse -Filter "MyTrader97_AITurbo_v3.*" | Copy-Item -Destination "C:\MT5\MQL5\Experts\" -Force
           if ((Test-Path "C:\MT5\metaeditor64.exe") -and (Test-Path "C:\MT5\MQL5\Experts\MyTrader97_AITurbo_v3.mq5")) {
@@ -154,13 +178,12 @@ jobs:
           $warm = Start-Process -FilePath "C:\MT5\terminal64.exe" -ArgumentList "/portable", "/skipupdate", "/config:`"C:\MT5\Config\warmup.ini`"" -PassThru
           Start-Sleep -Seconds 25
           if (-not $warm.HasExited) { Stop-Process -Id $warm.Id -Force; Start-Sleep -Seconds 3 }
-
           $spreadCap  = "${{ matrix.max_spread }}"
           $friClose   = "${{ github.event.inputs.friday_close }}"
           $antiHedge  = "${{ github.event.inputs.anti_hedging }}"
           $dailyClose = "${{ github.event.inputs.daily_close }}"
 
-          Write-Host "Using self-contained v3.04 ranges | FridayClose=$friClose | AntiHedge=$antiHedge | DailyClose=$dailyClose"
+          Write-Host "Using v3.05 ranges | AIReplay=$useAI | FridayClose=$friClose | AntiHedge=$antiHedge | DailyClose=$dailyClose"
           $setLines = @(
             "InpRiskPerTradePct=0.75||0.75||0.25||1.00||N",
             "InpMaxLotHardCap=1.50||1.50||0.50||2.00||N",
@@ -208,9 +231,11 @@ jobs:
             "InpHardCloseMinute=30||30||15||45||N",
             "InpUseNewsFilter=false||false||0||false||N",
             "InpNewsBufferMins=30||30||15||60||N",
-            "InpUseAIBrain=false||false||0||false||N",
+            "InpUseAIBrain=$useAI||$useAI||0||$useAI||N",
             "InpAIFileName=ai_regime_v3.json",
-            "InpAIStaleSeconds=300||300||60||600||N"
+            "InpAIStaleSeconds=300||300||60||600||N",
+            "InpReplayAIHistory=$useAI||$useAI||0||$useAI||N",
+            "InpAIHistoryFile=ai_history_v3.csv"
           )
 
           $optFlag = if ("${{ github.event.inputs.run_mode }}" -eq "optimize") { "2" } else { "0" }
@@ -258,7 +283,7 @@ jobs:
         shell: powershell
         run: |
           $fullSymbol = $env:FULL_SYMBOL
-          Write-Host "=== Running MT97 Quantum v3.04 (${{ github.event.inputs.run_mode }}) for $fullSymbol ==="
+          Write-Host "=== Running MT97 Quantum v3.05 (${{ github.event.inputs.run_mode }}) for $fullSymbol ==="
           $proc = Start-Process -FilePath "C:\MT5\terminal64.exe" -ArgumentList "/portable", "/skipupdate", "/config:`"C:\MT5\Config\run_$fullSymbol.ini`"" -PassThru -Wait
           Write-Host "$fullSymbol exited with code: $($proc.ExitCode)"
           Get-Process -Name "metatester64" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -270,15 +295,16 @@ jobs:
         if: ${{ github.event.inputs.run_mode == 'optimize' }}
         shell: powershell
         run: |
-          Write-Host "Running embedded v3.04 walk-forward parser..."
+          Write-Host "Running embedded v3.05 walk-forward parser..."
           @'
           import os, glob, xml.etree.ElementTree as ET
 
           SYM = os.environ.get("BASE_SYM", "UNKNOWN")
           SPREAD = int(os.environ.get("MAX_SPREAD", "25"))
-          FRI_CLOSE = os.environ.get("FRI_CLOSE", "true")
-          ANTI_HEDGE = os.environ.get("ANTI_HEDGE", "true")
+          FRI_CLOSE = os.environ.get("FRI_CLOSE", "false")
+          ANTI_HEDGE = os.environ.get("ANTI_HEDGE", "false")
           DAILY_CLOSE = os.environ.get("DAILY_CLOSE", "false")
+          AI_REPLAY = os.environ.get("AI_REPLAY", "true")
           MIN_IS_TRADES = 20
           MIN_FWD_TRADES = 6
           MIN_IS_PF = 1.15
@@ -365,15 +391,16 @@ jobs:
               os.makedirs(r"C:\MT5\reports\live_sets", exist_ok=True)
               set_name = f"MT97_{SYM}_v3_LIVE.set"
               lines = [
-                  f"; MyTrader97_AITurbo_v3.mq5 (v3.04) - LIVE Preset ({SYM}) | Pass #{pid} | IS PF={ipf:.2f} (N={it}) | FWD PF={fpf:.2f} (N={ft})",
+                  f"; MyTrader97_AITurbo_v3.mq5 (v3.05 | AIReplay={AI_REPLAY}) - LIVE Preset ({SYM}) | Pass #{pid} | IS PF={ipf:.2f} (N={it}) | FWD PF={fpf:.2f} (N={ft})",
                   f"InpMaxSpreadPoints={SPREAD}",
                   f"InpAntiHedgingLock={ANTI_HEDGE}",
                   f"InpUseDailyHardClose={DAILY_CLOSE}",
                   f"InpUseFridayClose={FRI_CLOSE}",
                   "InpUseNewsFilter=true",
                   "InpUseAIBrain=true",
+                  "InpReplayAIHistory=false",
               ]
-              skip = {"InpMaxSpreadPoints","InpAntiHedgingLock","InpUseDailyHardClose","InpUseFridayClose","InpUseNewsFilter","InpUseAIBrain"}
+              skip = {"InpMaxSpreadPoints","InpAntiHedgingLock","InpUseDailyHardClose","InpUseFridayClose","InpUseNewsFilter","InpUseAIBrain","InpReplayAIHistory","InpAIHistoryFile"}
               for k, v in best.items():
                   if k.startswith("Inp") and k.lower() not in METRICS and k not in skip:
                       val = int(v) if isinstance(v, float) and v.is_integer() else v
@@ -391,13 +418,13 @@ jobs:
           $env:FRI_CLOSE = "${{ github.event.inputs.friday_close }}"
           $env:ANTI_HEDGE = "${{ github.event.inputs.anti_hedging }}"
           $env:DAILY_CLOSE = "${{ github.event.inputs.daily_close }}"
+          $env:AI_REPLAY = "${{ github.event.inputs.use_ai_history }}"
           python "C:\MT5\inline_parse.py" | Tee-Object -FilePath "C:\MT5\reports\summary_${{ matrix.base_symbol }}.md"
 
           if (Test-Path "C:\MT5\reports\summary_${{ matrix.base_symbol }}.md") {
             Get-Content "C:\MT5\reports\summary_${{ matrix.base_symbol }}.md" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
           }
           Get-ChildItem "C:\MT5\reports" -Recurse | Format-Table FullName, Length
-
       - name: Upload v3 Optimization, LIVE .set & Backtest Reports
         uses: actions/upload-artifact@v4
         if: always()
@@ -405,6 +432,7 @@ jobs:
           name: mt97-v3-${{ matrix.base_symbol }}-${{ github.event.inputs.run_mode }}-reports
           path: C:\MT5\reports\**\*
           retention-days: 30
+
   summarize-v3-portfolio:
     name: Consolidate Walk-Forward Table & LIVE .set Bundle
     needs: run-mt5-v3-matrix
@@ -438,7 +466,7 @@ jobs:
           rows.sort(key=lambda r: (0 if "APPROVED" in r else 1, r))
 
           header = [
-              "# MyTrader97 v3.04 - 13-Asset Walk-Forward Optimization Summary",
+              "# MyTrader97 v3.05 - 13-Asset Walk-Forward Optimization Summary",
               "",
               "| Symbol | Status | Pass | IS Profit | IS PF (Trades) | IS DD% | FWD Profit | FWD PF (Trades) | FWD DD% | Exported LIVE Preset |",
               "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
