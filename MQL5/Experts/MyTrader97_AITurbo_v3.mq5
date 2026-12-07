@@ -85,6 +85,23 @@ input int      InpNewsBufferMins       = 30;        // Minutes Before/After High
 input bool     InpUseAIBrain           = true;      // Read Live Python AI Regime JSON
 input string   InpAIFileName           = "ai_regime_v3.json"; // JSON File in MQL5\Files
 input int      InpAIStaleSeconds       = 300;       // Fallback to Safe Mode if JSON > 300s Old
+input bool     InpReplayAIHistory      = true;                // Replay Historical AI CSV in Strategy Tester
+input string   InpAIHistoryFile        = "ai_history_v3.csv"; // Historical AI CSV (Common\Files)
+
+struct AIHistoryRow
+{
+   datetime ts;
+   string   regime;
+   int      bias;      // 0=BOTH, 1=BUY_ONLY, -1=SELL_ONLY
+   double   lotMult;
+   bool     block;
+   double   tpMult;
+};
+
+AIHistoryRow g_AIHist[];
+int          g_AIHistCount = 0;
+
+
 
 //--- Global Objects & State
 CTrade         trade;
@@ -275,6 +292,116 @@ bool ExtractJsonBool(const string &block, const string &key, bool defVal)
    return defVal;
 }
 
+//+------------------------------------------------------------------+
+//| PHASE 3: LOAD HISTORICAL AI REGIMES FOR MT5 STRATEGY TESTER       |
+//+------------------------------------------------------------------+
+bool LoadHistoricalAICSV(string cleanSym)
+{
+   ArrayResize(g_AIHist, 0);
+   g_AIHistCount = 0;
+
+   // Check Common\Files first (shared across MT5 & Strategy Tester agents), then MQL5\Files
+   int handle = FileOpen(InpAIHistoryFile, FILE_READ | FILE_CSV | FILE_ANSI | FILE_COMMON, ',');
+   if(handle == INVALID_HANDLE)
+      handle = FileOpen(InpAIHistoryFile, FILE_READ | FILE_CSV | FILE_ANSI, ',');
+
+   if(handle == INVALID_HANDLE)
+   {
+      PrintFormat("[MT97-AI] Historical CSV '%s' not found (Err %d). Tester running standalone.",
+                  InpAIHistoryFile, GetLastError());
+      return false;
+   }
+
+   // Skip header row: unix_ts,symbol,regime,bias,lot_mult,block,tp_mult
+   if(!FileIsEnding(handle))
+   {
+      for(int c = 0; c < 7 && !FileIsEnding(handle); c++)
+         FileReadString(handle);
+   }
+
+   int cap = 8192;
+   ArrayResize(g_AIHist, cap);
+
+   while(!FileIsEnding(handle))
+   {
+      string tsStr = FileReadString(handle);
+      if(tsStr == "" || FileIsEnding(handle))
+         break;
+
+      string rowSym  = FileReadString(handle);
+      string regime  = FileReadString(handle);
+      string biasStr = FileReadString(handle);
+      string lotStr  = FileReadString(handle);
+      string blkStr  = FileReadString(handle);
+      string tpStr   = FileReadString(handle);
+
+      if(rowSym != cleanSym)
+         continue;
+
+      if(g_AIHistCount >= cap)
+      {
+         cap *= 2;
+         ArrayResize(g_AIHist, cap);
+      }
+
+      g_AIHist[g_AIHistCount].ts      = (datetime)StringToInteger(tsStr);
+      g_AIHist[g_AIHistCount].regime  = regime;
+      g_AIHist[g_AIHistCount].bias    = (int)StringToInteger(biasStr);
+      g_AIHist[g_AIHistCount].lotMult = StringToDouble(lotStr);
+      g_AIHist[g_AIHistCount].block   = (StringToInteger(blkStr) != 0);
+      g_AIHist[g_AIHistCount].tpMult  = StringToDouble(tpStr);
+      g_AIHistCount++;
+   }
+
+   FileClose(handle);
+   ArrayResize(g_AIHist, g_AIHistCount);
+
+   PrintFormat("[MT97-AI] Loaded %d historical AI regime rows for %s from %s",
+               g_AIHistCount, cleanSym, InpAIHistoryFile);
+   return (g_AIHistCount > 0);
+}
+
+//+------------------------------------------------------------------+
+//| PHASE 3: LOOK UP ACTIVE AI REGIME AT CURRENT TESTER TIMESTAMP    |
+//+------------------------------------------------------------------+
+bool ApplyHistoricalAIDecision(datetime barTime)
+{
+   if(g_AIHistCount <= 0)
+      return false;
+
+   int lo = 0, hi = g_AIHistCount - 1, best = -1;
+   while(lo <= hi)
+   {
+      int mid = (lo + hi) >> 1;
+      if(g_AIHist[mid].ts <= barTime)
+      {
+         best = mid;
+         lo = mid + 1;
+      }
+      else
+      {
+         hi = mid - 1;
+      }
+   }
+
+   // Stale guard: ignore if gap > 6 hours (outside exported CSV range)
+   if(best < 0 || (barTime - g_AIHist[best].ts) > 21600)
+      return false;
+
+   g_AI.connected    = true;
+   g_AI.stale        = false;
+   g_AI.updated_ts   = g_AIHist[best].ts;
+   g_AI.global_pause = false;
+   g_AI.regime       = g_AIHist[best].regime;
+   g_AI.bias_dir     = g_AIHist[best].bias;
+   g_AI.lot_mult     = MathMax(0.0, MathMin(1.35, g_AIHist[best].lotMult));
+   g_AI.block_symbol = g_AIHist[best].block;
+   g_AI.tp_mult      = g_AIHist[best].tpMult;
+   g_AI.exit_action  = "HOLD";
+   g_AI.reason       = "HIST_REPLAY:" + g_AI.regime;
+   return true;
+}
+
 void ResetAIDefaults(string statusNote)
 {
    g_AI.connected    = false;
@@ -295,13 +422,23 @@ void ResetAIDefaults(string statusNote)
 //+------------------------------------------------------------------+
 void RefreshAIBrainState()
 {
-   if(!InpUseAIBrain || MQLInfoInteger(MQL_TESTER))
+   if(!InpUseAIBrain)
    {
+      ResetAIDefaults("AI Brain Disabled - Standalone DSP");
+      return;
+   }
+
+   if(MQLInfoInteger(MQL_TESTER))
+   {
+      if(InpReplayAIHistory && ApplyHistoricalAIDecision(TimeCurrent()))
+         return;
+
       ResetAIDefaults("Standalone Backtest/DSP Mode");
       return;
    }
 
    if(TimeCurrent() - g_LastAIReadTime < 2)
+
       return;
    g_LastAIReadTime = TimeCurrent();
 
@@ -927,6 +1064,9 @@ int OnInit()
    }
    g_LastDayKey      = initDt.year * 1000 + initDt.day_of_year;
    g_DayStartBalance = AccountInfoDouble(ACCOUNT_BALANCE) - todayRealized;
+
+   if(MQLInfoInteger(MQL_TESTER) && InpUseAIBrain && InpReplayAIHistory)
+      LoadHistoricalAICSV(GetCleanSymbol());
 
    ResetAIDefaults("Initializing...");
    RefreshAIBrainState();
